@@ -1,0 +1,35 @@
+# breeze2 HTTP server. The model loads on the first request and unloads after
+# BREEZE2_IDLE_TIMEOUT seconds idle (default 15 min; 0 = keep loaded), leaving
+# the GPU completely free in between.
+#   docker compose up -d --build
+#   curl -s localhost:8000/health
+#   voice explorer: http://localhost:8000/explorer
+services:
+  breeze2:
+    build: .
+    image: boyo-breeze2
+    container_name: breeze2
+    restart: unless-stopped
+    user: "${BREEZE2_UID:-1000}:${BREEZE2_GID:-1000}"
+    ports:
+      - "${BREEZE2_PORT:-8000}:8000"
+    environment:
+      BREEZE2_CHECKPOINT: ${BREEZE2_CHECKPOINT:-int8-hybrid}
+      BREEZE2_DTYPE: ${BREEZE2_DTYPE:-auto}
+      BREEZE2_ATTENTION: ${BREEZE2_ATTENTION:-auto}
+      BREEZE2_DEVICE: ${BREEZE2_DEVICE:-cuda}   # "auto" to allow CPU fallback
+      BREEZE2_IDLE_TIMEOUT: ${BREEZE2_IDLE_TIMEOUT:-900}
+      BREEZE2_DATA_DIR: /data                   # explorer maps + baked references
+      BREEZE2_HOST_DATA_DIR: ${BREEZE2_DATA_DIR:-${HOME}/.local/share/breeze2}   # shown in bake instructions
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BREEZE2_MODEL_DIR:-~/.cache/breezetts2}:/models
+      - ${BREEZE2_CACHE_DIR:-~/.cache/boyo-breeze2-docker}:/tmp/.triton
+      - ${BREEZE2_DATA_DIR:-${HOME}/.local/share/breeze2}:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

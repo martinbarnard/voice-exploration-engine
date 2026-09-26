@@ -1,32 +1,157 @@
-# Boyo-Breeze2
+# breeze2
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1E01W3X6E)
+Standalone **Breeze TTS 2** (by BreezeBlue AI) voice generation: a CLI and an HTTP server, no ComfyUI.
 
-A ComfyUI custom node pack for **Breeze TTS 2** by BreezeBlue AI — the open-weight TTS model that actually does accents properly.
+A non-ComfyUI fork of [dragonDiffusionUK/Boyo-Breeze2](https://github.com/dragonDiffusionUK/Boyo-Breeze2). The ComfyUI node layer is gone; the model runtime is unchanged — output is bit-identical to the original node pack for the same seed and settings.
 
-Voice Clone, Voice Design, and Voice Direction. Welsh, Geordie, Yorkshire, drunk Eastenders, Brian Blessed-adjacent booming baritones. All working. No malware, no PowerShell scripts, no ZIP files from dodgy links. Just a clean node pack from a contributor you can trust.
-
----
-
-## Why this exists
-
-When Breeze TTS 2 dropped, the ComfyUI node space immediately filled up with malware-laden repos pointing at ZIP downloads with BAT and PowerShell installers. This is the safe alternative — open source, no surprises, vendor-audited dependencies.
+- **Voice Design** — describe a voice in plain English; no reference audio needed.
+- **Voice Clone** — reference clip + its exact transcript; speaks new text in that voice.
+- **Voice Direction** — clone a voice *and* steer the delivery with a description.
 
 ---
 
-## What it does
+## Quick start: HTTP server (Docker)
 
-**Voice Design** — describe a voice in plain English and the model synthesises it from scratch. No reference audio needed. A Yorkshire woman in her forties. A booming theatrical baritone. A drunk Eastender. Whatever you describe, it attempts.
+Needs an NVIDIA GPU (8 GB+ VRAM, 12 GB recommended), the NVIDIA driver and `nvidia-container-toolkit`.
 
-**Voice Clone** — provide a reference audio clip and its transcript, and the model speaks new text in that voice. Works best with 5–15 seconds of clean reference audio.
+```sh
+docker compose up -d --build        # first start downloads the model (~5.2 GB) to ~/.cache/breezetts2
+curl -s localhost:8000/health
+```
 
-**Voice Direction** — clone a voice from reference audio AND steer the delivery via instruction. Same voice, different performance. Exhausted resignation. Barely contained excitement. Trying very hard to sound sober.
+The model runs in a worker process that loads on the first request (~1 min) and stays warm while
+you use it. After 15 minutes idle it is unloaded — the worker exits, so the GPU gets back all its
+VRAM *and* its CUDA context (safe to suspend, free for games). The next request loads it again.
+If a GPU fault kills the worker, the next request simply starts a fresh one.
+
+Generate from the shell with the bundled client (standard-library Python, no venv needed):
+
+```sh
+./voicegen.py --server http://localhost:8000 \
+    --description-file description.txt --text-file script.txt
+# stdout:  seed=1390851128 duration=25.04 file=voicegen_20260924_150102.wav
+```
+
+Set `VOICEGEN_SERVER=http://localhost:8000` to skip `--server`. Reuse a voice with `--seed <n>`.
+
+### API
+
+`POST /generate` returns `audio/wav` (24 kHz mono) with headers `X-Seed`, `X-Mode`, `X-Duration`.
+
+JSON (design):
+
+```sh
+curl -s -X POST localhost:8000/generate -H 'content-type: application/json' \
+    -d '{"text": "Heyho luv, do you want to go for a ride?",
+         "description": "Yorkshire lass in her 50s, forty a day", "seed": 42}' \
+    -D - -o out.wav
+```
+
+Multipart (clone / direction — upload the reference clip):
+
+```sh
+curl -s -X POST localhost:8000/generate \
+    -F ref_audio=@baked_voice.wav -F "ref_text=How vexingly quick daft zebras jump." \
+    -F "text=Same voice, new line." -F seed=7 -o out.wav
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `text` | — | Required. Inline events like `(laugh)` work. |
+| `description` | — | Voice/delivery description. |
+| `ref_audio` / `ref_text` | — | Clone reference clip (multipart only) and its exact transcript. |
+| `seed` | `-1` | `-1` = random; the seed used comes back in `X-Seed`. |
+| `cfg` | `4.0` | Higher follows the description more strictly. Clone mode always uses 1.0. |
+| `temperature` / `top_k` | `0.8` / `50` | Sampling. |
+| `max_new_tokens` | `2048` | Upper bound on output length. |
+| `stitch` | `generated_only` | `ref_then_generated` / `generated_then_ref` to join the reference clip on. |
+
+Requests are processed one at a time on the GPU. `GET /health` reports `loaded`, `busy`,
+`idle_for` and the last load/GPU error; it never loads the model itself.
+
+Server settings (env, see `docker-compose.yml`):
+
+| Variable | Default | |
+|---|---|---|
+| `BREEZE2_IDLE_TIMEOUT` | `900` | Seconds idle before unloading; `0` keeps the model loaded. |
+| `BREEZE2_DEVICE` | `cuda` | `cuda` fails clearly without a GPU; `auto` allows (very slow) CPU fallback. |
+| `BREEZE2_CHECKPOINT` | `int8-hybrid` | See [Checkpoints](#checkpoints). |
+| `BREEZE2_DTYPE` / `BREEZE2_ATTENTION` | `auto` | |
+| `BREEZE2_PORT` / `BREEZE2_MODEL_DIR` | `8000` / `~/.cache/breezetts2` | |
+
+Suspending within 15 minutes of a request still has a model on the GPU. To cover that too, install
+the optional sleep hook, which stops the container before suspend and restarts it after resume:
+`sudo install -m 755 contrib/breeze2-sleep-hook /usr/lib/systemd/system-sleep/breeze2`
+
+---
+
+## Voice explorer
+
+Open **http://localhost:8000/explorer** for a map of voices around one you like. A map is an origin
+(description + seed), two axes named as phrase pairs (e.g. *posh RP ↔ broad Leeds*, *twenties ↔
+eighties*), and a probe sentence every point speaks. Click anywhere to render that point: the
+description is nudged in the text encoder's embedding space by x·(axis 1) + y·(axis 2), seed fixed.
+Click a mark to hear its takes, tag what you hear (⭐ keeper, 🎯 on-axis, 🌀 off-axis, ⚥ gender flip,
+👥 different person, 🤖 glitch, 🗣 wrong words, ✓ reviewed) and **Bake** a take into a Voice Clone
+reference.
+
+Hatched ground has no reviewed takes yet; shading shows how often the chosen tag was heard nearby.
+Every point is a fresh take (tiny nudges still change the audio from the first frame), but further
+out means a more different voice. Past about ±1–1.5 the description gets swamped and traits you
+didn't steer, like gender, can flip — that edge is what the shading maps.
+
+Maps live in `BREEZE2_DATA_DIR` (`~/.local/share/breeze2`, mounted at `/data`); baked references in
+its `baked/` folder. Research tools: `tools/steer_sweep.py` (1-D sweeps with speaker-similarity
+scores and a listenable report) and `tools/import_sweep.py` (load a sweep into a map).
+
+---
+
+## Local CLI (no Docker)
+
+```sh
+./setup.sh --download               # .venv with tested versions + model
+.venv/bin/python voicegen.py --description "Drunk Eastender" --text "Alright darlin'"
+```
+
+Or a one-shot container run (loads the model each time): `./docker-voicegen.sh --description ... --text ...`
+
+Mode is picked from the arguments: `--description` alone is Voice Design; `--ref-audio` + `--ref-text` is Voice Clone; all three is Voice Direction. Every text argument has a `-file` variant (`--text-file`, `--description-file`, `--ref-text-file`; `-` reads stdin). See `voicegen.py --help`.
+
+Logs go to stderr; stdout is a single `seed=… duration=… file=…` line, so scripts can grab the seed:
+
+```sh
+seed=$(./voicegen.py --server http://localhost:8000 --description-file d.txt --text-file s.txt | sed 's/^seed=\([0-9]*\).*/\1/')
+```
+
+### Python
+
+```python
+import breeze2
+bundle = breeze2.load_bundle("int8-hybrid")
+wav, seed, mode = breeze2.synthesize(bundle, "Hello there.", description="A booming baritone")
+breeze2.save_wav(wav, "out.wav")
+```
+
+---
+
+## Checkpoints
+
+Downloaded automatically from [drbaph/Breeze-TTS-2-comfyui](https://huggingface.co/drbaph/Breeze-TTS-2-comfyui).
+
+| `--checkpoint` | VRAM | Notes |
+|---|---|---|
+| `int8-hybrid` | ~7.5 GB | Default. bf16-level quality at ~27% less VRAM. |
+| `bf16` | ~10 GB | Fastest, most VRAM. Doesn't need the INT8 kernels. |
+| `int8-convrot` | ~5.5 GB | Smallest. |
+| `int8-text-encoder` | ~8 GB | Conservative INT8. |
+
+The INT8 checkpoints run on [comfy-kitchen](https://pypi.org/project/comfy-kitchen/) kernels — a standalone PyPI package, not ComfyUI. Triton compiles them on first use, which is why the image includes `gcc`.
 
 ---
 
 ## Vocal events
 
-Inline in your text field:
+Inline in the text:
 
 | English | Effect |
 |---|---|
@@ -37,102 +162,28 @@ Inline in your text field:
 
 Chinese equivalents: `[笑]` `[咳嗽]` `[清嗓子]` `[叹气]`
 
-The real expressive power is in the **instruction field** — describe the emotional delivery in plain English rather than relying on the short event list.
+The real expressive power is in the description — describe the emotional delivery in plain English rather than relying on the short event list.
 
 ---
 
-## Requirements
+## Tips
 
-- ComfyUI on Windows
-- Python 3.10+
-- PyTorch 2.9+ with CUDA (CPU works but is extremely slow)
-- **transformers 4.51+** — must be at least 4.51 for Qwen3 support. Stay below 5.x if you have nodes that depend on 4.x.
-- 8GB VRAM minimum, 12GB recommended for the int8-hybrid checkpoint
+**Baking a voice** — Voice Design changes accent with every seed. Find a seed you like, generate a pangram with it, then use that clip as the Voice Clone reference for consistent results:
 
-The node pack installs its own minimal dependencies and will not touch your torch, torchaudio, transformers, or diffusers versions.
-
----
-
-## Installation
-
-Clone into your ComfyUI custom_nodes directory:
-
-```
-git clone https://github.com/dragonDiffusionUK/Boyo-Breeze2 custom_nodes/Boyo-Breeze2
-```
-
-Copy the three vendor files from [Saganaki22/ComfyUI-Breeze-TTS-2](https://github.com/Saganaki22/ComfyUI-Breeze-TTS-2) into `vendor/`:
-
-```
-vendor/native.py
-vendor/runtime.py
-vendor/int8.py
-```
-
-Restart ComfyUI. The Load Model node will download the checkpoint automatically on first run (~5.2 GB) into `ComfyUI/models/breezetts2/`.
-
----
-
-## Model
-
-The default checkpoint is `Breeze-TTS-2-int8-hybrid.safetensors` — INT8 quantised with bf16-level quality at roughly 27% less VRAM than the full bf16 weights. Downloaded automatically from [drbaph/Breeze-TTS-2-comfyui](https://huggingface.co/drbaph/Breeze-TTS-2-comfyui) on HuggingFace.
-
-Available checkpoints in the loader dropdown:
-
-| Checkpoint | VRAM | Notes |
-|---|---|---|
-| int8-hybrid | ~7.5 GB | Recommended |
-| bf16 | ~10 GB | Fastest, most VRAM |
-| int8-convrot | ~5.5 GB | Smallest |
-| int8-text-encoder | ~8 GB | Conservative INT8 |
-
----
-
-## Workflow tips
-
-**Baking a voice** — Voice Design output changes accent with every seed. Fix your seed, use a pangram as the text, save that audio. Then use Voice Clone with the saved pangram as reference for consistent results in subsequent generations.
-
-Good pangram for voice baking:
 ```
 How vexingly quick daft zebras jump. Pack my box with five dozen liquor jugs. The five boxing wizards jump quickly.
 ```
 
-**Getting non-American accents** — be explicit and specific in the instruction. Include region, age, class markers, speech characteristics. "A Yorkshire woman in her forties from Leeds, flat northern vowels, direct delivery, calls everyone love" works better than "British woman".
-
-**Voice Direction** — the instruction steers delivery, the reference audio provides identity. Use cfg_scale 4.0–6.0 for stronger instruction following.
-
-**Whisper integration** — connect BoyoWhisper nodes to auto-transcribe reference audio rather than typing the transcript manually.
+**Non-American accents** — be explicit: region, age, class markers, speech characteristics. "A Yorkshire woman in her forties from Leeds, flat northern vowels, direct delivery, calls everyone love" works far better than "British woman".
 
 ---
 
-## Nodes
+## Layout
 
-| Node | Inputs | Output |
-|---|---|---|
-| 🌬️ Load Model | checkpoint, dtype, attention, download | BREEZE2_MODEL |
-| 🎙️ Voice Clone | model, audio, ref_text, text | AUDIO, info |
-| 🎨 Voice Design | model, text, instruction | AUDIO, info |
-| 🎛️ Voice Direction | model, audio, ref_text, text, instruction | AUDIO, info |
-| 🔊 Load Audio | audio_file | AUDIO, info |
-| 💾 Save Audio | audio, filename_prefix | saved_path |
-| 👂 Preview Audio | audio | AUDIO |
-
----
-
-## Credits
-
-- **BreezeBlue AI** — Breeze TTS 2 model and inference code ([Apache-2.0](https://github.com/breezeblue-ai/breeze-tts))
-- **Saganaki22** — ComfyUI integration architecture, vendor codec and runtime ([Apache-2.0](https://github.com/Saganaki22/ComfyUI-Breeze-TTS-2))
-- **Alibaba Qwen Team** — Qwen3-TTS audio tokeniser ([Apache-2.0](https://github.com/Qwen/Qwen3-TTS))
-- **drbaph** — INT8 quantised ComfyUI-ready weights on HuggingFace
-- **Dragon Diffusion UK / Andrew Baines** — this node pack
-
-Model weights are non-commercial use only. See [BreezeBlue AI](https://github.com/breezeblue-ai/breeze-tts) for licence details.
-
----
-
-## Support
-
-If this saves you from downloading malware, consider buying me a coffee.
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1E01W3X6E)
+```
+breeze2/            package: loader, inference (synthesize), audio I/O, HTTP server
+breeze2/vendor/     vendored Breeze TTS 2 model + codec (from breezeblue-ai/breeze-tts via
+                    Saganaki22/ComfyUI-Breeze-TTS-2) — check their licences before redistributing
+voicegen.py         CLI (local model or --server client)
+Dockerfile, docker-compose.yml, docker-voicegen.sh, setup.sh
+```

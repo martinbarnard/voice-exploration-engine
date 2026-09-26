@@ -1,31 +1,18 @@
-# Boyo-Breeze2 requirements
-# -------------------------------------------------------
-# torch, torchaudio, transformers — DO NOT PIN OR INSTALL
-# These are inherited from your ComfyUI environment.
-# Pinning them here would downgrade your install and break
-# every other node you have. They are intentionally absent.
-# -------------------------------------------------------
-
-# Audio I/O — soundfile 0.12 works on numpy 1.x and 2.x
-soundfile>=0.12
-
-# Numpy — wide range, works on 1.26.4 and 2.x
-numpy>=1.24
-
-# HuggingFace download client — no torch dependency
-huggingface_hub>=0.20
-
-# Device dispatch — widely installed, stable
-accelerate>=0.26
-
-# Tensor reshape utility — tiny, no compiled deps
-einops>=0.6
-
-# Progress bars — unpinned, utterly harmless
-tqdm
-
-# -------------------------------------------------------
-# NOT installed: qwen-tts (drags in librosa, sox, gradio,
-# onnxruntime — none of which are needed for inference).
-# The codec is vendored directly from breezeblue-ai/breeze-tts.
-# -------------------------------------------------------
+# breeze2 — tested versions.
+# torch/torchaudio come from the PyTorch CUDA index; see setup.sh / Dockerfile.
+torch==2.9.1
+torchaudio==2.9.1
+transformers==5.17.0
+# INT8 ConvRot kernels for the int8 checkpoints (standalone PyPI package).
+comfy-kitchen==0.2.35
+accelerate==1.15.0
+einops==0.8.2
+huggingface-hub==1.32.0
+numpy==2.5.3
+safetensors==0.8.0
+soundfile==0.14.0
+tqdm==4.70.1
+# HTTP server (breeze2.server)
+fastapi==0.141.1
+uvicorn==0.53.0
+python-multipart==0.0.32

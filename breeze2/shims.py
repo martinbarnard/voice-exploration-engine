@@ -1,5 +1,5 @@
 """
-Boyo-Breeze2 — shims.py
+breeze2 — shims.py
 Compatibility shims for transformers 4.x.
 
 The vendor codec_model.py was written for transformers 5.3+.
@@ -17,6 +17,8 @@ import types
 import torch
 from typing import Optional, TypedDict
 
+from ._log import log
+
 
 def _needs_shim(module_name: str, attr: str) -> bool:
     """Return True if attr is missing from the named module."""
@@ -33,6 +35,13 @@ def _needs_shim(module_name: str, attr: str) -> bool:
 def _get_or_create_module(name: str) -> types.ModuleType:
     """Get existing module from sys.modules or create a stub."""
     if name not in sys.modules:
+        # Prefer the real module if it exists but hasn't been imported yet —
+        # a stub would shadow it and break later imports (e.g. masking_utils on 4.53+).
+        try:
+            import importlib
+            return importlib.import_module(name)
+        except ImportError:
+            pass
         parent = name.rsplit(".", 1)[0] if "." in name else None
         mod = types.ModuleType(name)
         sys.modules[name] = mod
@@ -291,7 +300,7 @@ def install_shims():
         # 5.x has everything natively — nothing to do
         return
 
-    print(f"[Boyo-Breeze2] Installing transformers 4.x shims for {transformers.__version__}")
+    log(f"[breeze2] Installing transformers 4.x shims for {transformers.__version__}")
 
     _shim_masking_utils()
     _shim_flash_attention_kwargs()
@@ -304,4 +313,4 @@ def install_shims():
     _shim_deprecate_kwarg()
     _shim_all_attention_functions()
 
-    print("[Boyo-Breeze2] Shims installed.")
+    log("[breeze2] Shims installed.")

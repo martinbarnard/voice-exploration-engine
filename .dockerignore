@@ -1,0 +1,8 @@
+.git
+.venv
+.omc
+**/__pycache__
+*.wav
+*.mp3
+*.txt
+!requirements.txt

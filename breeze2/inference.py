@@ -1,21 +1,17 @@
 """
-Boyo-Breeze2 — inference.py
+breeze2 — inference.py
 Thin wrapper around the vendored runtime.py generation functions.
 Includes a fixed build_generation_batch that correctly passes ref_codes=None
 to the negative (unconditioned) branch when CFG is active with reference audio.
 """
 
-import sys
-import os
-import torch
-import numpy as np
+import random
 from typing import Optional
 
+import numpy as np
+import torch
 
-def _ensure_vendor_on_path():
-    pack_root = os.path.dirname(os.path.dirname(__file__))
-    if pack_root not in sys.path:
-        sys.path.insert(0, pack_root)
+from ._log import log
 
 
 def _build_generation_batch_fixed(
@@ -26,7 +22,7 @@ def _build_generation_batch_fixed(
     negative branch. The upstream version passes ref_codes to both branches,
     doubling audio_embeds_flat and causing a shape mismatch in merge_prompt.
     """
-    from vendor.runtime import _to_branch, _left_pad, BranchInputs
+    from .vendor.runtime import _to_branch, _left_pad, BranchInputs
 
     model_config = model.config
 
@@ -70,6 +66,7 @@ def _build_generation_batch_fixed(
     return inputs_embeds.contiguous(), attention_mask.contiguous(), base_positions, max_len
 
 
+@torch.inference_mode()  # no autograd graph: the codec decode otherwise holds every activation
 def run_inference(
     bundle: dict,
     text: str,
@@ -86,9 +83,7 @@ def run_inference(
     Run Breeze TTS 2 inference via the vendored runtime.
     Returns: Generated audio as float32 numpy array at 24 kHz.
     """
-    _ensure_vendor_on_path()
-
-    from vendor.runtime import (
+    from .vendor.runtime import (
         GenerationParams,
         generate_codes,
         decode_codes,
@@ -98,7 +93,7 @@ def run_inference(
         design_negative_segments,
         ref_segments,
     )
-    from vendor.native import attention_runtime
+    from .vendor.native import attention_runtime
 
     model     = bundle["model"]
     tokenizer = bundle["tokenizer"]
@@ -112,10 +107,10 @@ def run_inference(
     # Encode reference audio if provided
     ref_codes = None
     if ref_audio is not None:
-        print(f"[Boyo-Breeze2] Encoding reference audio — {len(ref_audio)/24000:.2f}s")
+        log(f"[breeze2] Encoding reference audio — {len(ref_audio)/24000:.2f}s")
         wav_tensor = torch.from_numpy(ref_audio).float()
         ref_codes = encode_reference_audio(codec, wav_tensor, sample_rate=24000)
-        print(f"[Boyo-Breeze2] Reference encoded: {ref_codes.shape} frames")
+        log(f"[breeze2] Reference encoded: {ref_codes.shape} frames")
 
     # Build prompt segments based on mode
     speaker = "S0"
@@ -136,7 +131,7 @@ def run_inference(
         negative_segments = design_negative_segments(text=text, speaker=speaker)
 
     # Build generation batch — use fixed version to handle ref_codes correctly
-    print("[Boyo-Breeze2] Building generation batch...")
+    log("[breeze2] Building generation batch...")
     inputs_embeds, attention_mask, base_positions, prefill_len = _build_generation_batch_fixed(
         model,
         tokenizer,
@@ -158,7 +153,7 @@ def run_inference(
         depth_top_p=1.0,
     )
 
-    print(f"[Boyo-Breeze2] Generating... (temp={temperature}, top_k={top_k}, cfg={cfg_scale})")
+    log(f"[breeze2] Generating... (temp={temperature}, top_k={top_k}, cfg={cfg_scale})")
 
     with attention_runtime(attention):
         codes = generate_codes(
@@ -172,10 +167,87 @@ def run_inference(
             decode_mode="eager",
         )
 
-    print("[Boyo-Breeze2] Decoding audio...")
+    # Release generation's KV-cache blocks before the decode's allocation burst.
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    log("[breeze2] Decoding audio...")
     waveform = decode_codes(codec, codes)
 
     duration = len(waveform) / 24000
-    print(f"[Boyo-Breeze2] Generated {duration:.2f}s of audio.")
+    log(f"[breeze2] Generated {duration:.2f}s of audio.")
 
     return waveform.numpy()
+
+
+def validate_request(text, description=None, ref_audio=None, ref_text=None):
+    """Normalise inputs and pick the mode. Raises ValueError on invalid combinations.
+
+    Returns (text, description or None, ref_text or None, mode).
+    """
+    text = (text or "").strip()
+    description = (description or "").strip() or None
+    ref_text = (ref_text or "").strip() or None
+    if not text:
+        raise ValueError("text is empty")
+    if ref_audio is not None and not ref_text:
+        raise ValueError("ref_audio needs ref_text (the exact transcript of the clip)")
+    if ref_audio is None and ref_text:
+        raise ValueError("ref_text given without ref_audio")
+    if ref_audio is None and not description:
+        raise ValueError("give a description (Voice Design) and/or ref_audio + ref_text (Voice Clone)")
+    if ref_audio is not None:
+        mode = "direction" if description else "clone"
+    else:
+        mode = "design"
+    return text, description, ref_text, mode
+
+
+SAMPLE_RATE = 24000
+_SEED_RNG = random.SystemRandom()
+
+
+def synthesize(
+    bundle: dict,
+    text: str,
+    description: Optional[str] = None,
+    ref_audio: Optional[np.ndarray] = None,
+    ref_text: Optional[str] = None,
+    seed: Optional[int] = None,
+    cfg_scale: float = 4.0,
+    temperature: float = 0.8,
+    top_k: int = 50,
+    max_new_tokens: int = 2048,
+) -> tuple[np.ndarray, int, str]:
+    """High-level entry point. Picks the mode from the inputs:
+
+      description only                    -> Voice Design
+      ref_audio + ref_text                -> Voice Clone (cfg forced to 1.0)
+      ref_audio + ref_text + description  -> Voice Direction
+
+    ref_audio must be mono float32 at 24 kHz. seed=None (or -1) picks a random seed.
+    Returns (waveform float32 @ 24 kHz, seed used, mode name).
+    """
+    text, description, ref_text, mode = validate_request(text, description, ref_audio, ref_text)
+    if mode == "clone":
+        cfg_scale = 1.0
+    if seed is None or seed <= 0:
+        # OS entropy, not the global `random`: fix_seed() reseeds that with every
+        # request's seed, which would make each "random" seed follow from the last.
+        # Never 0 — fix_seed() skips seeding for 0, so the run couldn't be reproduced.
+        seed = _SEED_RNG.randint(1, 2**31 - 1)
+
+    log(f"[breeze2] {mode} | seed={seed} | cfg={cfg_scale}")
+    wav = run_inference(
+        bundle=bundle,
+        text=text,
+        ref_audio=ref_audio,
+        ref_text=ref_text,
+        instruction=description,
+        cfg_scale=cfg_scale,
+        temperature=temperature,
+        top_k=top_k,
+        max_new_tokens=max_new_tokens,
+        seed=seed,
+    )
+    return wav, seed, mode

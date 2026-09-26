@@ -1,0 +1,22 @@
+#!/bin/sh
+# systemd sleep hook: stop the breeze2 container before suspend/hibernate and
+# start it again after resume, so no CUDA context is held across sleep.
+# (Contexts held through suspend come back broken: "unspecified launch failure",
+# Xid 31 MMU faults, sometimes "GPU Recovery Action: Reboot".)
+#
+# Install:  sudo install -m 755 contrib/breeze2-sleep-hook /usr/lib/systemd/system-sleep/breeze2
+# Add other GPU containers (e.g. ollama) to CONTAINERS if they use CUDA.
+CONTAINERS="breeze2"
+
+case "$1" in
+    pre)
+        for c in $CONTAINERS; do
+            docker stop -t 20 "$c" >/dev/null 2>&1 || true
+        done
+        ;;
+    post)
+        # Give the NVIDIA resume hook time to finish before CUDA is touched.
+        ( sleep 15; for c in $CONTAINERS; do docker start "$c" >/dev/null 2>&1 || true; done ) &
+        ;;
+esac
+exit 0

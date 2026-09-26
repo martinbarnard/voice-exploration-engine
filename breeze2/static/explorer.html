@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice survey</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Archivo+Narrow:ital,wght@0,500;1,400;1,500&display=swap">
+<style>
+:root {
+  --paper: #E8EDE2; --paper-2: #DDE4D6; --ink: #1E2B38; --ink-soft: #52606B;
+  --grid: #3F76AE; --magenta: #B8176F; --green: #3C8A57; --hatch: #9AA396;
+  --line: #C3CCBC; --focus: #3F76AE;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #18211F; --paper-2: #1F2A27; --ink: #DCE3D6; --ink-soft: #9AA79F;
+    --grid: #6C9CCF; --magenta: #E0529E; --green: #62B37E; --hatch: #53605A; --line: #34423D;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #18211F; --paper-2: #1F2A27; --ink: #DCE3D6; --ink-soft: #9AA79F;
+  --grid: #6C9CCF; --magenta: #E0529E; --green: #62B37E; --hatch: #53605A; --line: #34423D;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.45 Archivo, system-ui, sans-serif; }
+button, select, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 20px;
+  border-bottom: 1px solid var(--line); }
+.top h1 { font-size: 20px; font-weight: 700; margin: 0 12px 0 0; letter-spacing: -0.01em; }
+.top .origin { color: var(--ink-soft); flex: 1 1 320px; min-width: 0; font-style: italic;
+  font-family: "Archivo Narrow", Archivo, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn { background: transparent; border: 1px solid var(--ink); border-radius: 3px; padding: 5px 11px; cursor: pointer; }
+.btn:hover { background: var(--paper-2); }
+.btn.primary { background: var(--ink); color: var(--paper); }
+select.btn { padding-right: 6px; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: calc(100vh - 62px); }
+.sheet { padding: 18px 20px; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+.mapwrap { position: relative; width: min(100%, calc(100vh - 150px)); aspect-ratio: 1; }
+canvas { width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none;
+  border: 1.5px solid var(--ink); background: var(--paper); }
+.readout { width: min(100%, calc(100vh - 150px)); display: flex; justify-content: space-between; gap: 12px;
+  color: var(--ink-soft); font-size: 13.5px; min-height: 20px; }
+
+.key { border-left: 1px solid var(--line); padding: 18px 20px; overflow-y: auto; max-height: calc(100vh - 62px); }
+.key h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; }
+.key h2:first-child { margin-top: 0; }
+.symbols { display: grid; grid-template-columns: 22px 1fr; gap: 5px 8px; align-items: center; font-size: 13.5px; }
+.sym { width: 16px; height: 16px; justify-self: center; }
+.hint { color: var(--ink-soft); font-size: 13.5px; margin: 6px 0; }
+.empty { color: var(--ink-soft); font-style: italic; }
+
+.take { border-top: 1px solid var(--line); padding: 10px 0 12px; }
+.take.active { box-shadow: inset 3px 0 0 var(--grid); padding-left: 9px; }
+.take .meta { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-soft); margin-bottom: 6px; }
+.take audio { width: 100%; height: 34px; }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 6px; }
+.tag { border: 1px solid var(--line); background: transparent; border-radius: 3px; padding: 2px 7px;
+  cursor: pointer; font-size: 15px; line-height: 1.5; }
+.tag[aria-pressed="true"] { border-color: var(--ink); background: var(--paper-2); }
+.tag.flip[aria-pressed="true"] { border-color: var(--magenta); color: var(--magenta); }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row input[type=text] { flex: 1 1 140px; min-width: 0; border: 1px solid var(--line); background: transparent; border-radius: 3px; padding: 3px 7px; }
+.small { font-size: 13px; padding: 3px 9px; }
+.msg { font-size: 13px; margin-top: 6px; color: var(--ink-soft); }
+.msg .cmd { display: block; margin: 4px 0 6px; padding: 6px 8px; background: var(--paper-2); border-radius: 3px;
+  word-break: break-all; user-select: all; font-size: 12.5px; }
+.error { color: var(--magenta); }
+.clone { margin-top: 8px; display: grid; gap: 6px; }
+.clone label { display: grid; gap: 3px; font-size: 13.5px; }
+.clone textarea { border: 1px solid var(--line); background: transparent; border-radius: 3px; padding: 5px 7px; resize: vertical; }
+.clone audio { width: 100%; height: 34px; }
+.clone a.btn { justify-self: start; text-decoration: none; color: var(--ink); }
+kbd { font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+
+dialog { border: 1.5px solid var(--ink); background: var(--paper); color: var(--ink); max-width: 560px; width: calc(100% - 32px); }
+dialog form { display: grid; gap: 10px; }
+dialog label { display: grid; gap: 3px; font-size: 13.5px; }
+dialog input, dialog textarea, dialog select { border: 1px solid var(--line); background: transparent; border-radius: 3px; padding: 5px 7px; }
+dialog .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .key { border-left: 0; border-top: 1px solid var(--line); max-height: none; }
+  .mapwrap, .readout { width: 100%; }
+  .sheet { padding: 12px 16px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Voice survey</h1>
+  <select id="mapSelect" class="btn" aria-label="Map"></select>
+  <button id="newMap" class="btn">New map</button>
+  <span class="origin" id="origin"></span>
+</header>
+
+<div class="layout">
+  <main class="sheet">
+    <div class="mapwrap"><canvas id="map" aria-label="Voice map. Click to survey a point."></canvas></div>
+    <div class="readout"><span id="hover">Click anywhere to survey that voice.</span><span id="queue"></span></div>
+  </main>
+
+  <aside class="key">
+    <h2>Shade by</h2>
+    <select id="shadeBy" class="btn" style="width:100%"></select>
+    <p class="hint">Shading is the share of reviewed takes nearby with this tag. Hatched ground has no reviewed takes yet.</p>
+
+    <h2>Key</h2>
+    <div class="symbols" id="symbols"></div>
+
+    <h2 id="pointTitle">Selected point</h2>
+    <div id="point"><p class="empty">Click a mark on the map to hear its takes.</p></div>
+
+    <h2>Shortcuts</h2>
+    <p class="hint"><kbd>1</kbd>–<kbd>7</kbd> toggle tags, <kbd>r</kbd> reviewed, <kbd>n</kbd> another take here, <kbd>space</kbd> play</p>
+  </aside>
+</div>
+
+<dialog id="newDialog">
+  <form method="dialog" id="newForm">
+    <strong>New map</strong>
+    <label>Name <input name="name" required maxlength="80"></label>
+    <label>Voice description <textarea name="description" rows="3" required></textarea></label>
+    <div class="pair">
+      <label>Seed <input name="seed" type="number" min="1" required></label>
+      <label>Steering <select name="mode"><option value="raw">raw</option><option value="norm">length-preserving</option></select></label>
+    </div>
+    <label>Probe text (every point speaks this) <input name="probe" required maxlength="300"></label>
+    <div class="pair">
+      <label>Across, from <input name="a0" required></label><label>…to <input name="b0" required></label>
+      <label>Up, from <input name="a1" required></label><label>…to <input name="b1" required></label>
+    </div>
+    <div class="pair">
+      <label>Temperature <input name="temperature" type="number" step="0.05" min="0.05" max="2" value="0.8"></label>
+      <label>Map reach (±) <input name="range" type="number" step="0.5" min="0.5" max="5" value="2.5"></label>
+    </div>
+    <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Create map</button></div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const SNAP = 0.25, SIGMA = 0.35, CELLS = 56;
+
+let TAGS = [], map = null, selected = null, activeId = null, pending = [], shadeTag = "gender_flip";
+const canvas = $("map"), ctx = canvas.getContext("2d");
+let hatch = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch {}
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return res.json();
+}
+
+// ── geometry ────────────────────────────────────────────────────────────────
+function size() { return canvas.getBoundingClientRect().width; }
+function toScreen(x, y) { const s = size(), R = map.range, pad = s * 0.07, w = s - 2 * pad;
+  return [pad + (x + R) / (2 * R) * w, pad + (R - y) / (2 * R) * w]; }
+function toWorld(px, py) { const s = size(), R = map.range, pad = s * 0.07, w = s - 2 * pad;
+  return [(px - pad) / w * 2 * R - R, R - (py - pad) / w * 2 * R]; }
+const snap = (v) => Math.round(v / SNAP) * SNAP;
+const key = (x, y) => `${x},${y}`;
+
+function points() {
+  const g = new Map();
+  for (const r of map.renders) { const k = key(r.x, r.y); if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+  for (const takes of g.values()) takes.sort((a, b) => a.take - b.take);
+  return g;
+}
+
+// likelihood of the shaded tag at (x, y) and how much reviewed evidence is nearby
+function estimate(x, y) {
+  let W = 0, P = 0;
+  for (const r of map.renders) {
+    if (!r.reviewed) continue;
+    const d2 = (r.x - x) ** 2 + (r.y - y) ** 2, w = Math.exp(-d2 / (2 * SIGMA * SIGMA));
+    W += w; if (r.tags.includes(shadeTag)) P += w;
+  }
+  return { p: W > 0 ? P / W : 0, conf: 1 - Math.exp(-1.6 * W), weight: W };
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────
+function rgb(hex) { const v = parseInt(hex.replace("#", ""), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; }
+function fitText(text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  while (text.length > 1 && ctx.measureText(text + "…").width > maxW) text = text.slice(0, -1);
+  return text.trimEnd() + "…";
+}
+
+function makeHatch() {
+  const c = document.createElement("canvas"); c.width = c.height = 10;
+  const h = c.getContext("2d"); h.strokeStyle = css("--hatch"); h.lineWidth = 1;
+  h.beginPath(); h.moveTo(0, 10); h.lineTo(10, 0); h.moveTo(-5, 5); h.lineTo(5, -5); h.moveTo(5, 15); h.lineTo(15, 5); h.stroke();
+  return ctx.createPattern(c, "repeat");
+}
+
+function draw(now = 0) {
+  if (!map) return;
+  const dpr = devicePixelRatio || 1, s = size();
+  if (canvas.width !== Math.round(s * dpr)) { canvas.width = canvas.height = Math.round(s * dpr); hatch = null; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hatch = hatch || makeHatch();
+  const R = map.range;
+  ctx.fillStyle = css("--paper"); ctx.fillRect(0, 0, s, s);
+
+  // likelihood tint + unsurveyed hatching, computed on a coarse field and scaled up smoothly
+  const [x0, y0] = toScreen(-R, R), [x1] = toScreen(R, -R), side = x1 - x0;
+  const field = document.createElement("canvas"), fog = document.createElement("canvas");
+  field.width = field.height = fog.width = fog.height = CELLS;
+  const fd = field.getContext("2d").createImageData(CELLS, CELLS), gd = fog.getContext("2d").createImageData(CELLS, CELLS);
+  const magenta = rgb(css("--magenta")), green = rgb(css("--green"));
+  for (let j = 0; j < CELLS; j++) for (let i = 0; i < CELLS; i++) {
+    const wx = -R + (i + 0.5) / CELLS * 2 * R, wy = R - (j + 0.5) / CELLS * 2 * R;
+    const { p, conf } = estimate(wx, wy), o = 4 * (j * CELLS + i), hit = p > 0.02, c = hit ? magenta : green;
+    fd.data.set([c[0], c[1], c[2], 255 * conf * (hit ? 0.12 + 0.5 * p : 0.10)], o);
+    gd.data[o + 3] = 255 * 0.9 * (1 - conf);
+  }
+  field.getContext("2d").putImageData(fd, 0, 0); fog.getContext("2d").putImageData(gd, 0, 0);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(field, x0, y0, side, side);
+  const layer = document.createElement("canvas"); layer.width = layer.height = Math.ceil(s * dpr);
+  const lg = layer.getContext("2d"); lg.setTransform(dpr, 0, 0, dpr, 0, 0);
+  lg.fillStyle = hatch; lg.fillRect(x0, y0, side, side);
+  lg.globalCompositeOperation = "destination-in"; lg.imageSmoothingEnabled = true; lg.imageSmoothingQuality = "high";
+  lg.drawImage(fog, x0, y0, side, side);
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer, 0, 0); ctx.restore();
+
+  // grid
+  ctx.strokeStyle = css("--grid");
+  for (let v = -Math.floor(R / 0.5) * 0.5; v <= R + 1e-9; v += 0.5) {
+    const major = Math.abs(v % 1) < 1e-9;
+    ctx.lineWidth = v === 0 ? 1.6 : major ? 0.8 : 0.35; ctx.globalAlpha = v === 0 ? 0.9 : 0.55;
+    let [a, b] = toScreen(v, -R), [c, d] = toScreen(v, R);
+    ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke();
+    [a, b] = toScreen(-R, v); [c, d] = toScreen(R, v);
+    ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // margin labels
+  ctx.fillStyle = css("--ink"); ctx.font = `italic 500 ${Math.max(12, s * 0.021)}px "Archivo Narrow", Archivo, sans-serif`;
+  const pad = s * 0.07, [ax, bx] = [map.axes[0], map.axes[1]];
+  const half = (s - 2 * pad) / 2 - 14;  // each end label gets its own half of the margin
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left"; ctx.fillText(fitText(ax.a, half), pad, s - pad * 0.5);
+  ctx.textAlign = "right"; ctx.fillText(fitText(ax.b, half), s - pad, s - pad * 0.5);
+  ctx.save(); ctx.translate(pad * 0.45, s - pad); ctx.rotate(-Math.PI / 2); ctx.textAlign = "left"; ctx.fillText(fitText(bx.a, half), 0, 0); ctx.restore();
+  ctx.save(); ctx.translate(pad * 0.45, pad); ctx.rotate(-Math.PI / 2); ctx.textAlign = "right"; ctx.fillText(fitText(bx.b, half), 0, 0); ctx.restore();
+
+  // survey marks
+  for (const [k, takes] of points()) {
+    const [px, py] = toScreen(takes[0].x, takes[0].y);
+    drawMark(px, py, takes, k === selected);
+  }
+  // pending renders
+  for (const p of pending) {
+    const [px, py] = toScreen(p.x, p.y), r = reduceMotion ? 9 : 7 + 4 * (0.5 + 0.5 * Math.sin(now / 220));
+    ctx.strokeStyle = css("--grid"); ctx.lineWidth = 2; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (pending.length && !reduceMotion) requestAnimationFrame(draw);
+}
+
+function markStyle(takes) {
+  const reviewed = takes.filter((t) => t.reviewed);
+  if (takes.some((t) => t.tags.includes("keeper"))) return "keeper";
+  if (!reviewed.length) return "unheard";
+  if (reviewed.some((t) => t.tags.includes(shadeTag))) return "hit";
+  return "heard";
+}
+
+function drawMark(px, py, takes, isSel) {
+  const style = markStyle(takes), ink = css("--ink"), paper = css("--paper");
+  ctx.lineWidth = 1.6;
+  if (style === "keeper") {       // OS trig point: triangle with a dot
+    ctx.fillStyle = paper; ctx.strokeStyle = ink;
+    ctx.beginPath(); ctx.moveTo(px, py - 8); ctx.lineTo(px + 7.5, py + 5.5); ctx.lineTo(px - 7.5, py + 5.5); ctx.closePath();
+    ctx.fill(); ctx.stroke(); ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(px, py + 1, 1.8, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+    if (style === "unheard") { ctx.fillStyle = paper; ctx.fill(); ctx.strokeStyle = ink; ctx.stroke(); }
+    else { ctx.fillStyle = style === "hit" ? css("--magenta") : ink; ctx.fill(); }
+  }
+  if (takes.length > 1) {
+    ctx.fillStyle = ink; ctx.font = "600 10px Archivo, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(String(takes.length), px + 8, py - 7);
+  }
+  if (isSel) { ctx.strokeStyle = css("--grid"); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, 11, 0, Math.PI * 2); ctx.stroke(); }
+}
+
+function drawSymbols() {
+  const items = [
+    ["unheard", "Rendered, not yet reviewed"], ["heard", "Reviewed"], ["hit", "Reviewed, has the shaded tag"],
+    ["keeper", "Has a keeper take"], ["hatch", "Unsurveyed ground"],
+  ];
+  $("symbols").innerHTML = "";
+  for (const [kind, label] of items) {
+    const c = document.createElement("canvas"); c.className = "sym"; c.width = c.height = 32;
+    const g = c.getContext("2d"); g.scale(2, 2); const ink = css("--ink");
+    g.lineWidth = 1.6;
+    if (kind === "hatch") { g.strokeStyle = css("--hatch"); for (let i = -16; i < 16; i += 4) { g.beginPath(); g.moveTo(i, 16); g.lineTo(i + 16, 0); g.stroke(); } }
+    else if (kind === "keeper") { g.strokeStyle = ink; g.beginPath(); g.moveTo(8, 1); g.lineTo(15, 13.5); g.lineTo(1, 13.5); g.closePath(); g.stroke(); g.fillStyle = ink; g.beginPath(); g.arc(8, 9, 1.8, 0, 7); g.fill(); }
+    else { g.beginPath(); g.arc(8, 8, 5.5, 0, 7); if (kind === "unheard") { g.strokeStyle = ink; g.stroke(); } else { g.fillStyle = kind === "hit" ? css("--magenta") : ink; g.fill(); } }
+    const span = document.createElement("span"); span.textContent = label;
+    $("symbols").append(c, span);
+  }
+}
+
+// ── point panel ─────────────────────────────────────────────────────────────
+function renderPanel() {
+  const box = $("point");
+  const takes = selected ? points().get(selected) : null;
+  if (!takes) { $("pointTitle").textContent = "Selected point"; box.innerHTML = '<p class="empty">Click a mark on the map to hear its takes.</p>'; return; }
+  const [x, y] = selected.split(",").map(Number);
+  $("pointTitle").textContent = `Point ${fmt(x)}, ${fmt(y)}`;
+  box.innerHTML = "";
+  for (const t of takes) box.append(takeEl(t));
+  const more = document.createElement("button"); more.className = "btn small"; more.textContent = "Render another take here";
+  more.onclick = () => requestRender(x, y); box.append(more);
+}
+
+const fmt = (v) => (v > 0 ? "+" : "") + v.toFixed(2);
+
+function takeEl(t) {
+  const el = document.createElement("div"); el.className = "take" + (t.id === activeId ? " active" : ""); el.dataset.id = t.id;
+  const meta = document.createElement("div"); meta.className = "meta";
+  meta.innerHTML = `<span>Take ${t.take + 1}${t.source === "sweep" ? " (from sweep)" : ""}</span><span>seed ${t.seed}, ${t.duration}s</span>`;
+  const audio = document.createElement("audio"); audio.controls = true; audio.preload = "none";
+  audio.src = `/api/maps/${map.id}/audio/${t.id}.wav`;
+  audio.onplay = () => setActive(t.id);
+  const tags = document.createElement("div"); tags.className = "tags";
+  TAGS.forEach((tag, i) => {
+    const b = document.createElement("button"); b.className = "tag" + (tag.id === "gender_flip" ? " flip" : "");
+    b.textContent = tag.icon; b.title = `${tag.label} (${i + 1})`; b.setAttribute("aria-label", tag.label);
+    b.setAttribute("aria-pressed", t.tags.includes(tag.id)); b.onclick = () => toggleTag(t, tag.id);
+    tags.append(b);
+  });
+  const row = document.createElement("div"); row.className = "row";
+  const rev = document.createElement("button"); rev.className = "tag"; rev.textContent = "✓";
+  rev.title = "Reviewed, nothing to tag (r)"; rev.setAttribute("aria-label", "Reviewed"); rev.setAttribute("aria-pressed", t.reviewed);
+  rev.onclick = () => patch(t, { reviewed: !t.reviewed });
+  const note = document.createElement("input"); note.type = "text"; note.placeholder = "Note"; note.value = t.note || "";
+  note.onchange = () => patch(t, { note: note.value });
+  const bake = document.createElement("button"); bake.className = "btn small"; bake.textContent = "Bake";
+  bake.title = "Save this take and its transcript as a Voice Clone reference";
+  const msg = document.createElement("div"); msg.className = "msg";
+  bake.onclick = async () => {
+    try { const r = await api(`/api/maps/${map.id}/renders/${t.id}/bake`, { method: "POST" });
+      const cmd = `./voicegen.py --server ${location.origin} --ref-audio "${r.wav}" --ref-text-file "${r.txt}" --text "Your new line"`;
+      msg.innerHTML = "";
+      const p = document.createElement("div"); p.textContent = `Saved in ${r.folder}. Clone this voice from the repo folder with:`;
+      const code = document.createElement("code"); code.className = "cmd"; code.textContent = cmd;
+      const copy = document.createElement("button"); copy.className = "btn small"; copy.textContent = "Copy command";
+      copy.onclick = async () => { try { await navigator.clipboard.writeText(cmd); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy the text above"; } };
+      msg.append(p, code, copy);
+    } catch (e) { msg.textContent = e.message; msg.classList.add("error"); }
+  };
+  const cloneBtn = document.createElement("button"); cloneBtn.className = "btn small"; cloneBtn.textContent = "Clone this voice";
+  cloneBtn.title = "Make this voice say something new, and download it";
+  const clonePanel = clonePanelEl(t);
+  cloneBtn.onclick = () => { clonePanel.hidden = !clonePanel.hidden; if (!clonePanel.hidden) clonePanel.querySelector("textarea").focus(); };
+  row.append(rev, note, bake, cloneBtn);
+  el.append(meta, audio, tags, row, msg, clonePanel);
+  return el;
+}
+
+// Clone: send this take + its transcript (the map's probe) to /generate as the reference voice.
+function clonePanelEl(t) {
+  const box = document.createElement("div"); box.className = "clone"; box.hidden = true;
+  const label = document.createElement("label"); label.textContent = "What should this voice say?";
+  const text = document.createElement("textarea"); text.rows = 3; text.maxLength = 5000;
+  label.append(text);
+  const go = document.createElement("button"); go.className = "btn small primary"; go.textContent = "Generate";
+  const status = document.createElement("div"); status.className = "msg";
+  const out = document.createElement("div");
+  go.onclick = async () => {
+    if (!text.value.trim()) { status.textContent = "Type what the voice should say first."; return; }
+    go.disabled = true; status.classList.remove("error"); out.innerHTML = "";
+    status.textContent = "Generating… about a second of work per second of speech.";
+    try {
+      const ref = await (await fetch(`/api/maps/${map.id}/audio/${t.id}.wav`)).blob();
+      const form = new FormData();
+      form.append("text", text.value); form.append("ref_text", map.probe);
+      form.append("ref_audio", ref, "reference.wav");
+      const res = await fetch("/generate", { method: "POST", body: form });
+      if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail || d; } catch {} throw new Error(d); }
+      const seed = res.headers.get("x-seed"), dur = res.headers.get("x-duration");
+      const url = URL.createObjectURL(await res.blob());
+      const player = document.createElement("audio"); player.controls = true; player.src = url;
+      const dl = document.createElement("a"); dl.className = "btn small"; dl.href = url; dl.textContent = "Download WAV";
+      dl.download = `${map.id}_seed${t.seed}_clone_seed${seed}.wav`;
+      status.textContent = `${dur}s, seed ${seed}. Generate again for another take.`;
+      out.append(player, dl); player.play().catch(() => {});
+    } catch (e) { status.textContent = `Couldn't clone: ${e.message}`; status.classList.add("error"); }
+    finally { go.disabled = false; }
+  };
+  box.append(label, go, status, out);
+  return box;
+}
+
+function setActive(id) {
+  activeId = id;
+  document.querySelectorAll(".take").forEach((e) => e.classList.toggle("active", e.dataset.id === id));
+}
+
+function findRender(id) { return map.renders.find((r) => r.id === id); }
+
+async function patch(t, body) {
+  try {
+    const rec = await api(`/api/maps/${map.id}/renders/${t.id}`, { method: "PATCH", body: JSON.stringify(body) });
+    Object.assign(findRender(t.id), rec); setActive(t.id); renderPanel(); draw();
+  } catch (e) { $("hover").textContent = e.message; }
+}
+function toggleTag(t, tagId) {
+  const tags = t.tags.includes(tagId) ? t.tags.filter((x) => x !== tagId) : [...t.tags, tagId];
+  patch(t, { tags });
+}
+
+// ── rendering ───────────────────────────────────────────────────────────────
+async function requestRender(x, y) {
+  const job = { x, y }; pending.push(job); updateQueue(); requestAnimationFrame(draw);
+  try {
+    const rec = await api(`/api/maps/${map.id}/render`, { method: "POST", body: JSON.stringify({ x, y }) });
+    map.renders.push(rec); selected = key(rec.x, rec.y); activeId = rec.id;
+    renderPanel(); const a = document.querySelector(`.take[data-id="${rec.id}"] audio`); if (a) a.play().catch(() => {});
+  } catch (e) {
+    $("hover").innerHTML = ""; const s = document.createElement("span"); s.className = "error";
+    s.textContent = `Couldn't render ${fmt(x)}, ${fmt(y)}: ${e.message}`; $("hover").append(s);
+  } finally { pending = pending.filter((p) => p !== job); updateQueue(); draw(); }
+}
+function updateQueue() {
+  $("queue").textContent = pending.length
+    ? `Rendering ${pending.length} point${pending.length > 1 ? "s" : ""}… (the first one after a break also loads the model, about a minute)` : "";
+}
+
+// ── pointer ─────────────────────────────────────────────────────────────────
+function localXY(ev) { const r = canvas.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; }
+function markAt(px, py) {
+  let best = null, bestD = 11;
+  for (const [k, takes] of points()) { const [sx, sy] = toScreen(takes[0].x, takes[0].y); const d = Math.hypot(sx - px, sy - py); if (d < bestD) { bestD = d; best = k; } }
+  return best;
+}
+canvas.addEventListener("pointermove", (ev) => {
+  if (!map) return;
+  const [px, py] = localXY(ev), [wx, wy] = toWorld(px, py), R = map.range;
+  if (Math.abs(wx) > R || Math.abs(wy) > R) { $("hover").textContent = "Outside the map."; return; }
+  const sx = snap(wx), sy = snap(wy), e = estimate(sx, sy), tag = TAGS.find((t) => t.id === shadeTag);
+  const mk = markAt(px, py);
+  $("hover").textContent = `${fmt(sx)}, ${fmt(sy)}: ` + (e.conf < 0.15 ? "unsurveyed" :
+    `${Math.round(e.p * 100)}% ${tag ? tag.label.toLowerCase() : shadeTag} nearby`) + (mk ? ". Click to open this point." : ". Click to render here.");
+});
+canvas.addEventListener("pointerup", (ev) => {
+  if (!map) return;
+  const [px, py] = localXY(ev), mk = markAt(px, py);
+  if (mk) { selected = mk; const t = points().get(mk); activeId = t[t.length - 1].id; renderPanel(); draw(); return; }
+  const [wx, wy] = toWorld(px, py), R = map.range;
+  if (Math.abs(wx) > R || Math.abs(wy) > R) return;
+  requestRender(snap(wx), snap(wy));
+});
+
+// ── keyboard ────────────────────────────────────────────────────────────────
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.closest("input, textarea, select, dialog") || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const t = activeId && findRender(activeId);
+  if (ev.key === "n" && selected) { const [x, y] = selected.split(",").map(Number); requestRender(x, y); return; }
+  if (!t) return;
+  const n = Number(ev.key);
+  if (n >= 1 && n <= TAGS.length) { toggleTag(t, TAGS[n - 1].id); ev.preventDefault(); }
+  else if (ev.key === "r") patch(t, { reviewed: !t.reviewed });
+  else if (ev.key === " ") { const a = document.querySelector(`.take[data-id="${t.id}"] audio`); if (a) { a.paused ? a.play() : a.pause(); ev.preventDefault(); } }
+});
+
+// ── maps ────────────────────────────────────────────────────────────────────
+async function loadMaps(selectId) {
+  const maps = await api("/api/maps");
+  const sel = $("mapSelect"); sel.innerHTML = "";
+  for (const m of maps) { const o = document.createElement("option"); o.value = m.id; o.textContent = `${m.name} (${m.renders})`; sel.append(o); }
+  if (!maps.length) { $("origin").textContent = "No maps yet — create one to start surveying."; return; }
+  const id = selectId || localStorageGet("breeze2.map") || maps[0].id;
+  sel.value = maps.some((m) => m.id === id) ? id : maps[0].id;
+  await openMap(sel.value);
+}
+async function openMap(id) {
+  map = await api(`/api/maps/${id}`); selected = null; activeId = null;
+  localStorageSet("breeze2.map", id);
+  $("origin").textContent = `${map.origin.description} (seed ${map.origin.seed}) saying “${map.probe}”`;
+  $("origin").title = $("origin").textContent;
+  renderPanel(); draw();
+}
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+
+$("mapSelect").onchange = (e) => openMap(e.target.value);
+$("shadeBy").onchange = (e) => { shadeTag = e.target.value; draw(); };
+$("newMap").onclick = () => {
+  const f = $("newForm");
+  if (map) {
+    f.name.value = ""; f.description.value = map.origin.description; f.seed.value = map.origin.seed; f.mode.value = map.mode;
+    f.probe.value = map.probe; f.a0.value = map.axes[0].a; f.b0.value = map.axes[0].b; f.a1.value = map.axes[1].a; f.b1.value = map.axes[1].b;
+    f.temperature.value = map.temperature; f.range.value = map.range;
+  } else { f.probe.value = "Hello love, how are you today?"; }
+  $("newDialog").showModal();
+};
+$("newDialog").addEventListener("close", async () => {
+  if ($("newDialog").returnValue !== "ok") return;
+  const f = $("newForm");
+  try {
+    const m = await api("/api/maps", { method: "POST", body: JSON.stringify({
+      name: f.name.value, description: f.description.value, seed: Number(f.seed.value), mode: f.mode.value,
+      probe: f.probe.value, temperature: Number(f.temperature.value), range: Number(f.range.value),
+      axes: [{ a: f.a0.value, b: f.b0.value }, { a: f.a1.value, b: f.b1.value }] }) });
+    await loadMaps(m.id);
+  } catch (e) { $("origin").textContent = `Couldn't create the map: ${e.message}`; }
+});
+
+window.addEventListener("resize", () => draw());
+if (document.fonts) document.fonts.ready.then(() => draw());  // canvas text needs the web font loaded
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { hatch = null; drawSymbols(); draw(); });
+
+(async () => {
+  TAGS = await api("/api/tags");
+  for (const t of TAGS) { const o = document.createElement("option"); o.value = t.id; o.textContent = `${t.icon} ${t.label}`; $("shadeBy").append(o); }
+  $("shadeBy").value = shadeTag;
+  drawSymbols();
+  await loadMaps();
+})().catch((e) => { $("origin").textContent = `Couldn't reach the server: ${e.message}`; });
+</script>
+</body>
+</html>
