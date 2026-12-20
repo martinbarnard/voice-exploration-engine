@@ -37,8 +37,9 @@ mcp = MCPServer(
         "Text-to-speech with designed voices (Breeze TTS 2, local GPU). A voice is a text description plus "
         "a seed. A map explores voices around one origin voice along two axes; each point on it holds "
         "takes (renders) that all say the map's probe sentence. Typical uses: `speak` for a line in a "
-        "described voice; `list_maps`/`get_map` to find takes a person has tagged as keepers, then `clone` "
-        "to make that exact voice say something new; `render_point` to explore a map.\n"
+        "described voice; `list_baked_voices` for the voices a person has chosen to keep, or "
+        "`list_maps`/`get_map` for takes tagged as keepers, then `clone` to make that exact voice say "
+        "something new; `render_point` to explore a map.\n"
         "Audio jobs run one at a time and take roughly a second per second of speech (the first after a "
         "break also loads the model, about a minute). speak/clone/render_point wait briefly and otherwise "
         "return a job_id: pass it to `wait` until status is done or failed.\n"
@@ -171,6 +172,20 @@ async def get_map(map_id: str, keepers_only: bool = False) -> dict:
     return {"id": m["id"], "name": m["name"], "origin": m["origin"], "axes": m["axes"], "probe": m["probe"],
             "range": m["range"], "steering": m["mode"], "temperature": m["temperature"],
             "tag_meanings": {t["id"]: t["label"] for t in tags}, "takes": takes}
+
+
+@mcp.tool()
+async def list_baked_voices() -> list[dict]:
+    """The voices a person has baked: takes they picked out and saved as clone references. Start here
+    when asked to use "one of my voices".
+
+    Each has the origin description, where on its map it sits, the transcript its reference clip
+    speaks, and file paths. When map_id and render_id are present, pass them to `clone` to say new
+    text in that voice; without render_id the take is gone from its map and only the files remain.
+    """
+    from urllib.parse import quote
+    baked = await _api("GET", "/api/baked")
+    return [{**b, "url": f"{PUBLIC}/api/baked/{quote(b['stem'])}.wav"} for b in baked]
 
 
 @mcp.tool()

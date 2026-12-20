@@ -171,6 +171,49 @@ class MapStore:
         return {"wav": os.path.join(folder, stem + ".wav"), "txt": os.path.join(folder, stem + ".txt"),
                 "folder": folder, "stem": stem}
 
+    _BAKED = re.compile(r"(?P<map_id>[a-z0-9-]+)_x(?P<x>[+-]\d+\.\d+)_y(?P<y>[+-]\d+\.\d+)_seed(?P<seed>\d+)")
+
+    def baked_path(self, stem: str) -> str:
+        if not self._BAKED.fullmatch(stem):
+            raise KeyError(stem)
+        return os.path.join(self.baked_dir, stem + ".wav")
+
+    def list_baked(self) -> list[dict]:
+        """Baked voices (reference WAV + transcript), newest first, each tied back to its take if it still exists."""
+        if not os.path.isdir(self.baked_dir):
+            return []
+        out, maps = [], {}
+        folder = os.path.join(self.display_root, "baked")
+        for name in os.listdir(self.baked_dir):
+            m = self._BAKED.fullmatch(name[:-4]) if name.endswith(".wav") else None
+            if not m:
+                continue
+            stem, wav = name[:-4], os.path.join(self.baked_dir, name)
+            try:
+                with open(os.path.join(self.baked_dir, stem + ".txt"), encoding="utf-8") as f:
+                    transcript = f.read().strip()
+            except OSError:
+                continue  # a reference needs its transcript
+            rec = {"stem": stem, "map_id": m["map_id"], "x": float(m["x"]), "y": float(m["y"]), "seed": int(m["seed"]),
+                   "transcript": transcript, "wav": os.path.join(folder, name),
+                   "txt": os.path.join(folder, stem + ".txt"),
+                   "baked": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(wav)))}
+            if m["map_id"] not in maps:
+                try:
+                    maps[m["map_id"]] = self.get(m["map_id"])
+                except (KeyError, OSError, ValueError):
+                    maps[m["map_id"]] = None
+            src = maps[m["map_id"]]
+            if src:
+                rec["map_name"], rec["description"] = src["name"], src["origin"]["description"]
+                take = next((r for r in src["renders"]
+                             if r["seed"] == rec["seed"] and r["x"] == rec["x"] and r["y"] == rec["y"]), None)
+                if take:
+                    rec.update(render_id=take["id"], tags=take["tags"], note=take.get("note", ""))
+            out.append(rec)
+        out.sort(key=lambda r: r["baked"], reverse=True)
+        return out
+
     # ── saved speech: clones of a take, and speech from a description ───────
     _SAVED = {"clone": "clones_dir", "speech": "generated_dir"}
 

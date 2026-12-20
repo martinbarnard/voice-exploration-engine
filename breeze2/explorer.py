@@ -9,6 +9,7 @@ Voice explorer: a 2D plane of steering offsets around an origin voice.
   GET   /api/maps/{id}/audio/{render}.wav
   PATCH /api/maps/{id}/renders/{render}  {tags, note, reviewed}
   POST  /api/maps/{id}/renders/{render}/bake       save as a clone reference
+  GET   /api/baked                                 baked references       GET /api/baked/{stem}.wav
 
 Anything that needs the GPU starts a job and answers at once (202) with the job; poll it:
 
@@ -196,6 +197,22 @@ def bake(request: Request, map_id: str, render_id: str):
         return _store(request).bake(map_id, render_id)
     except KeyError:
         raise HTTPException(404, "no such render")
+
+
+@router.get("/api/baked")
+def list_baked(request: Request):
+    return _store(request).list_baked()
+
+
+@router.get("/api/baked/{stem}.wav")
+def baked_audio(request: Request, stem: str):
+    try:
+        path = _store(request).baked_path(stem)
+    except KeyError:
+        raise HTTPException(404, "no such baked voice")
+    if not os.path.isfile(path):
+        raise HTTPException(404, "no such baked voice")
+    return FileResponse(path, media_type="audio/wav")
 
 
 @router.post("/api/maps/{map_id}/renders/{render_id}/clone", status_code=202)

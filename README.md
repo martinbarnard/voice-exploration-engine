@@ -122,6 +122,7 @@ files as the page. [Setting it up in a client](#connect-a-client) is below.
 | `engine` | Is the server up, is the model loaded, how much is queued. |
 | `load_model`, `unload_model` | Warm the model up before a batch; free the GPU at once when done. Unload never interrupts a job. |
 | `list_maps`, `get_map` | Maps, their axes and probe, and every take with tags and notes. |
+| `list_baked_voices` | The voices you have baked, each with what `clone` needs to use it. |
 | `create_map` | A new map around an origin voice. |
 | `render_point` | Render a take at (x, y). |
 | `clone` | Say new text in a take's voice. |

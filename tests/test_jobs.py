@@ -127,7 +127,8 @@ class RoutesTest(unittest.TestCase):
         b = self.http.post(f"/api/maps/{mid}/render", json={"x": 0.5, "y": -0.5})  # queued behind a
         first, second = self.done(a), self.done(b)
         self.assertEqual([first["take"], second["take"]], [0, 1])  # no two takes share a number
-        self.assertEqual(len(self.http.get(f"/api/maps/{mid}").json()["renders"]), 2)
+        here = [r for r in self.http.get(f"/api/maps/{mid}").json()["renders"] if (r["x"], r["y"]) == (0.5, -0.5)]
+        self.assertEqual(len(here), 2)
 
         clone = self.done(self.http.post(f"/api/maps/{mid}/renders/{first['id']}/clone", json={"text": " New line. "}))
         self.assertEqual((clone["kind"], clone["text"], clone["take_seed"]), ("clone", "New line.", first["seed"]))
@@ -150,6 +151,19 @@ class RoutesTest(unittest.TestCase):
         self.done(busy)
         self.assertEqual(self.http.post("/api/model/unload").json(), {"unloaded": True, "loaded": False})
         self.assertFalse(self.http.get("/health").json()["loaded"])
+
+    def test_baked_voices_point_back_at_their_take(self):
+        mid = self.map["id"]
+        take = self.done(self.http.post(f"/api/maps/{mid}/render", json={"x": -1, "y": 1}))
+        self.http.post(f"/api/maps/{mid}/renders/{take['id']}/bake")
+        baked = [b for b in self.http.get("/api/baked").json() if b.get("render_id") == take["id"]]
+        self.assertEqual(len(baked), 1)
+        b = baked[0]
+        self.assertEqual((b["map_id"], b["x"], b["y"], b["seed"], b["transcript"], b["description"]),
+                         (mid, -1.0, 1.0, take["seed"], "Hello.", "A calm voice."))
+        wav = self.http.get(f"/api/baked/{b['stem']}.wav")
+        self.assertEqual((wav.status_code, wav.content[:4]), (200, b"RIFF"))
+        self.assertEqual(self.http.get("/api/baked/..%2Fmaps%2Fx.wav").status_code, 404)
 
     def test_failed_job_is_listed_until_dismissed(self):
         res = self.http.post("/api/speak", json={"text": "FAIL", "description": "x"})
