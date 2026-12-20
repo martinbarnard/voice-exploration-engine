@@ -37,6 +37,19 @@ class StubWorker:
     def probe(self):
         return False
 
+    def load(self):
+        with self._lock:
+            time.sleep(0.2)
+            self.loaded = True
+            return {"device": "stub"}
+
+    def unload(self):
+        if not self._lock.acquire(blocking=False):
+            return False
+        self.loaded = False
+        self._lock.release()
+        return True
+
     def shutdown(self):
         pass
 
@@ -126,6 +139,17 @@ class RoutesTest(unittest.TestCase):
             self.assertTrue(rec["path"].endswith(f"{rec['id']}.wav"))
         saved = self.http.get("/api/queue").json()["saved"]
         self.assertEqual({s["id"] for s in saved} >= {clone["id"], speech["id"]}, True)
+
+    def test_load_then_unload_and_unload_never_interrupts(self):
+        loaded = self.done(self.http.post("/api/model/load"))
+        self.assertEqual((loaded["loaded"], loaded["device"]), (True, "stub"))
+        self.assertTrue(self.http.get("/health").json()["loaded"])
+        busy = self.http.post("/api/speak", json={"text": "Hi.", "description": "A calm man."})
+        refused = self.http.post("/api/model/unload").json()
+        self.assertEqual((refused["unloaded"], "waiting or running" in refused["reason"]), (False, True))
+        self.done(busy)
+        self.assertEqual(self.http.post("/api/model/unload").json(), {"unloaded": True, "loaded": False})
+        self.assertFalse(self.http.get("/health").json()["loaded"])
 
     def test_failed_job_is_listed_until_dismissed(self):
         res = self.http.post("/api/speak", json={"text": "FAIL", "description": "x"})

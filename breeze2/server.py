@@ -1,7 +1,7 @@
 """
 breeze2 — server.py
 HTTP API. The model runs in a worker process that loads on the first request and
-unloads after BREEZE2_IDLE_TIMEOUT seconds idle (default 900; 0 = never), so the
+unloads after BREEZE2_IDLE_TIMEOUT seconds idle (default 60; 0 = never), so the
 GPU is left completely free — no VRAM, no CUDA context — between bursts of use.
 
   GET  /health    -> {"status": "ok", "loaded": ..., "busy": ..., "idle_for": ..., ...}
@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
             model_dir=os.environ.get("BREEZE2_MODEL_DIR") or None,
             device=os.environ.get("BREEZE2_DEVICE", "cuda"),
         ),
-        idle_timeout=float(os.environ.get("BREEZE2_IDLE_TIMEOUT", "900")),
+        idle_timeout=float(os.environ.get("BREEZE2_IDLE_TIMEOUT", "60")),
     )
     _state["worker"] = worker
     app.state.worker = worker

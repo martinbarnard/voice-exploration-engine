@@ -20,7 +20,7 @@ curl -s localhost:8000/health
 ```
 
 The model runs in a worker process that loads on the first request (~1 min) and stays warm while
-you use it. After 15 minutes idle it is unloaded — the worker exits, so the GPU gets back all its
+you use it. After a minute idle (nothing running or queued) it is unloaded — the worker exits, so the GPU gets back all its
 VRAM *and* its CUDA context (safe to suspend, free for games). The next request loads it again.
 If a GPU fault kills the worker, the next request simply starts a fresh one.
 
@@ -73,13 +73,13 @@ Server settings (env, see `docker-compose.yml`):
 
 | Variable | Default | |
 |---|---|---|
-| `BREEZE2_IDLE_TIMEOUT` | `900` | Seconds idle before unloading; `0` keeps the model loaded. |
+| `BREEZE2_IDLE_TIMEOUT` | `60` | Seconds idle before unloading, short by default so a shared GPU is freed quickly; raise it to skip reloads between requests, `0` keeps the model loaded. |
 | `BREEZE2_DEVICE` | `cuda` | `cuda` fails clearly without a GPU; `auto` allows (very slow) CPU fallback. |
 | `BREEZE2_CHECKPOINT` | `int8-hybrid` | See [Checkpoints](#checkpoints). |
 | `BREEZE2_DTYPE` / `BREEZE2_ATTENTION` | `auto` | |
 | `BREEZE2_PORT` / `BREEZE2_MODEL_DIR` | `8000` / `~/.cache/breezetts2` | |
 
-Suspending within 15 minutes of a request still has a model on the GPU. To cover that too, install
+Suspending within a minute of a request still has a model on the GPU. To cover that too, install
 the optional sleep hook, which stops the container before suspend and restarts it after resume:
 `sudo install -m 755 contrib/breeze2-sleep-hook /usr/lib/systemd/system-sleep/breeze2`
 
@@ -120,6 +120,7 @@ files as the page. [Setting it up in a client](#connect-a-client) is below.
 | Tool | |
 |---|---|
 | `engine` | Is the server up, is the model loaded, how much is queued. |
+| `load_model`, `unload_model` | Warm the model up before a batch; free the GPU at once when done. Unload never interrupts a job. |
 | `list_maps`, `get_map` | Maps, their axes and probe, and every take with tags and notes. |
 | `create_map` | A new map around an origin voice. |
 | `render_point` | Render a take at (x, y). |

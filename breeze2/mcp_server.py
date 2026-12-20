@@ -42,6 +42,10 @@ mcp = MCPServer(
         "Audio jobs run one at a time and take roughly a second per second of speech (the first after a "
         "break also loads the model, about a minute). speak/clone/render_point wait briefly and otherwise "
         "return a job_id: pass it to `wait` until status is done or failed.\n"
+        "The GPU is shared: the model loads by itself on the first job and unloads by itself shortly after "
+        "the last one (see `engine` for whether it is loaded and how long that is). You rarely need "
+        "`load_model`/`unload_model`: unload when you are done and want the GPU free at once; load only to "
+        "warm up just before a batch. Batch your jobs together so the model is not reloaded between them.\n"
         "You cannot hear the audio. Results give the file `path` on the server's machine and a `url`; pass "
         "check=true to have a speech recogniser report what it heard and a word-match score. That check is "
         "a hint, not a verdict: accents, names and non-English text lower it.\n"
@@ -89,7 +93,8 @@ def _job(job: dict) -> dict:
         out["error"] = job.get("error")
     elif job["status"] == "done":
         rec = dict(job["result"])
-        rec["url"] = _audio_url(rec)
+        if _audio_url(rec):
+            rec["url"] = _audio_url(rec)
         if rec.get("kind") == "render":
             rec["render_id"] = rec.pop("id")
         out["result"] = rec
@@ -117,13 +122,31 @@ WaitS = Annotated[int, Field(ge=0, le=MAX_WAIT, description="Seconds to wait for
 
 @mcp.tool()
 async def engine() -> dict:
-    """Is the voice server up, is the model loaded, and what is in the queue?"""
+    """Is the voice server up, is the model loaded on the GPU right now, and what is in the queue?"""
     health = await _api("GET", "/health")
     q = await _api("GET", "/api/queue")
     return {"server": PUBLIC, "page": f"{PUBLIC}/explorer", "model_loaded": health["loaded"], "busy": health["busy"],
             "last_error": health.get("last_error"), "unloads_after_idle_s": health.get("idle_timeout"),
             "jobs_waiting_or_running": sum(j["status"] != "failed" for j in q["jobs"]),
             "data_folder": q["folder"]}
+
+
+@mcp.tool()
+async def load_model(wait_seconds: WaitS = MAX_WAIT) -> dict:
+    """Load the TTS model onto the GPU now (about a minute, ~8 GB of VRAM), ahead of a batch of jobs.
+
+    Optional: any audio job loads it anyway. It unloads by itself after the idle time `engine` reports.
+    """
+    return await _start("/api/model/load", {}, wait_seconds)
+
+
+@mcp.tool()
+async def unload_model() -> dict:
+    """Unload the TTS model and free the GPU now, instead of waiting for the idle timeout.
+
+    Never interrupts work: if jobs are waiting or running nothing happens and the reason is returned.
+    """
+    return await _api("POST", "/api/model/unload")
 
 
 @mcp.tool()

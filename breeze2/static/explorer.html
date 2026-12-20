@@ -493,8 +493,10 @@ function renderQueue() {
   }
   queueSig = sig; box.innerHTML = "";
   for (const j of queue.jobs) {
-    const where = j.kind === "speech" ? j.description : j.kind === "clone" ? `${j.map_name} at ${fmt(j.x)}, ${fmt(j.y)}` : j.map_name;
-    const what = j.kind === "render" ? `Map point ${fmt(j.x)}, ${fmt(j.y)}` : `${j.kind === "clone" ? "Clone" : "Speech"}: “${j.text}”`;
+    const where = j.kind === "load" ? "asked for ahead of time" : j.kind === "speech" ? j.description
+      : j.kind === "clone" ? `${j.map_name} at ${fmt(j.x)}, ${fmt(j.y)}` : j.map_name;
+    const what = j.kind === "load" ? "Loading the model" : j.kind === "render" ? `Map point ${fmt(j.x)}, ${fmt(j.y)}`
+      : `${j.kind === "clone" ? "Clone" : "Speech"}: “${j.text}”`;
     if (j.status === "failed") {
       const [el, row] = jobRow("failed", what, where);
       const err = document.createElement("span"); err.className = "error"; err.textContent = `Failed: ${j.error}`;

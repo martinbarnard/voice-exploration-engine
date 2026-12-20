@@ -19,6 +19,8 @@ Anything that needs the GPU starts a job and answers at once (202) with the job;
   DELETE /api/jobs/{job}                           forget a finished job (saved audio stays)
   GET   /api/queue                                 jobs queued/running/failed + saved speech
   GET   /api/saved/{clone|speech}/{id}.wav
+  POST  /api/model/load                            load the model ahead of time (a job, like the others)
+  POST  /api/model/unload                          free the GPU now; refused while jobs are waiting or running
 
 Each of the three POSTs takes "check": true to add a transcript check to the result (see check.py).
 """
@@ -246,6 +248,34 @@ def speak(request: Request, body: SpeakIn):
         return out
 
     return _jobs(request).submit(work, kind="speech", description=description, text=text)
+
+
+@router.post("/api/model/load", status_code=202)
+def load_model(request: Request):
+    """Load the model ahead of the first request. It still unloads after the idle timeout."""
+    worker = request.app.state.worker
+
+    def work():
+        try:
+            info = worker.load()
+        except WorkerError as e:
+            raise JobError(describe(e)[1])
+        return {"kind": "load", "loaded": True, "unloads_after_idle_s": worker.idle_timeout, **info}
+
+    return _jobs(request).submit(work, kind="load")
+
+
+@router.post("/api/model/unload")
+def unload_model(request: Request):
+    """Unload the model now. Never interrupts work: with jobs waiting or running it does nothing."""
+    worker = request.app.state.worker
+    active = _jobs(request).list(statuses=ACTIVE)
+    if active or not worker.unload():
+        n = max(len(active), 1)
+        return {"unloaded": False, "loaded": worker.loaded,
+                "reason": f"{n} job{'s are' if n > 1 else ' is'} waiting or running; the model unloads by itself "
+                          f"{worker.idle_timeout:.0f}s after the last one finishes"}
+    return {"unloaded": True, "loaded": False}
 
 
 @router.get("/api/jobs/{job_id}")

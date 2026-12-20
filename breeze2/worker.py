@@ -181,7 +181,7 @@ class ModelWorker:
 
     def _idle_watch(self) -> None:
         while True:
-            time.sleep(min(15.0, self.idle_timeout))
+            time.sleep(min(15.0, max(1.0, self.idle_timeout / 6)))  # unload within ~1/6 of the timeout
             if self.loaded and self.idle_for >= self.idle_timeout and self._lock.acquire(blocking=False):
                 try:
                     if self.loaded and self.idle_for >= self.idle_timeout:
@@ -222,6 +222,33 @@ class ModelWorker:
             finally:
                 # Only real jobs count as activity — health probes must not keep it loaded.
                 self._last_used = time.monotonic()
+
+    def load(self) -> dict:
+        """Load the model now if it is not loaded (waits for a running job). Returns its info."""
+        with self._lock:
+            try:
+                if not self.loaded:
+                    self._stop()
+                    self._start()
+                self.last_error = None
+                return dict(self.info or {})
+            except WorkerError as e:
+                self.last_error = str(e)
+                raise
+            finally:
+                self._last_used = time.monotonic()  # loading counts as use: the idle clock starts now
+
+    def unload(self) -> bool:
+        """Unload now and free the GPU. False (and nothing changes) if a job is running."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self.loaded:
+                log("[breeze2] Unloading model on request (VRAM freed).")
+                self._stop()
+            return True
+        finally:
+            self._lock.release()
 
     def probe(self) -> bool:
         """Check the loaded worker's GPU is alive. False if busy/unloaded (not probed)."""

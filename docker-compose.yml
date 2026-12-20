@@ -1,5 +1,5 @@
 # breeze2 HTTP server. The model loads on the first request and unloads after
-# BREEZE2_IDLE_TIMEOUT seconds idle (default 15 min; 0 = keep loaded), leaving
+# BREEZE2_IDLE_TIMEOUT seconds idle (default 1 min; 0 = keep loaded), leaving
 # the GPU completely free in between.
 #   docker compose up -d --build
 #   curl -s localhost:8000/health
@@ -19,7 +19,7 @@ services:
       BREEZE2_DTYPE: ${BREEZE2_DTYPE:-auto}
       BREEZE2_ATTENTION: ${BREEZE2_ATTENTION:-auto}
       BREEZE2_DEVICE: ${BREEZE2_DEVICE:-cuda}   # "auto" to allow CPU fallback
-      BREEZE2_IDLE_TIMEOUT: ${BREEZE2_IDLE_TIMEOUT:-900}
+      BREEZE2_IDLE_TIMEOUT: ${BREEZE2_IDLE_TIMEOUT:-60}
       BREEZE2_DATA_DIR: /data                   # explorer maps + baked references
       BREEZE2_PUBLIC_URL: http://localhost:${BREEZE2_PORT:-8000}   # audio links handed to MCP clients
       BREEZE2_MCP_ALLOWED_HOSTS: ${BREEZE2_MCP_ALLOWED_HOSTS:-}    # extra Host names allowed at /mcp, comma-separated
