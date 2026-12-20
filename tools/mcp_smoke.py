@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Smoke test for the MCP server: drive every tool over HTTP and over stdio.
 
-  .venv/bin/python tools/mcp_smoke.py [http://localhost:8000]
+  .venv/bin/python tools/mcp_smoke.py http://localhost:8011
 
 It creates a map called "mcp smoke test", renders one point on it, clones it and makes one line
-of speech, so point it at a throwaway server unless you want those on your real data.
+of speech, so the server URL is required: point it at a throwaway server unless you want those on
+your real data.
 """
 
 import asyncio
@@ -14,7 +15,9 @@ import sys
 
 from mcp import Client, StdioServerParameters
 
-SERVER = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000").rstrip("/")
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
+SERVER = sys.argv[1].rstrip("/")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

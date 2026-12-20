@@ -51,7 +51,8 @@ def _slug(name: str) -> str:
 
 
 class MapStore:
-    def __init__(self, data_dir: str = DEFAULT_DATA_DIR):
+    def __init__(self, data_dir: str | None = None):
+        data_dir = data_dir or os.environ.get("BREEZE2_DATA_DIR") or DEFAULT_DATA_DIR
         self.root = os.path.join(data_dir, "maps")
         # Where the data dir lives as the user sees it (differs inside a container).
         self.display_root = os.environ.get("BREEZE2_HOST_DATA_DIR") or os.path.abspath(data_dir)
@@ -207,7 +208,8 @@ class MapStore:
 
     def add_speech(self, *, text: str, description: str, seed: int, wav_bytes: bytes, duration: float) -> dict:
         """Save speech made from a description alone."""
-        sid = f"{_slug(description)[:24].strip('-') or 'speech'}-{uuid.uuid4().hex[:8]}"
+        stem = re.sub(r"[^a-z0-9]+", "-", description.lower()).strip("-")[:24].strip("-") or "speech"
+        sid = f"{stem}-{uuid.uuid4().hex[:8]}"
         return self._save("speech", {
             "id": sid, "description": description, "text": text, "seed": seed,
             "duration": round(duration, 2), "filename": f"{sid}_seed{seed}.wav"}, wav_bytes)

@@ -40,9 +40,8 @@ from .worker import ModelWorker, WorkerError, describe
 
 try:  # the MCP endpoint is optional: without the mcp package the server runs as before
     from . import mcp_server
-    _mcp_app = mcp_server.http_app()
 except ImportError:
-    mcp_server = _mcp_app = None
+    mcp_server = None
 
 _STITCH_MODES = {"generated_only", "ref_then_generated", "generated_then_ref"}
 _state: dict = {}
@@ -73,12 +72,14 @@ async def lifespan(app: FastAPI):
         else:
             yield
     finally:
+        app.state.jobs.close()  # before the worker: a queued job must not reload the model on the way out
         worker.shutdown()
         _state.clear()
 
 
 app = FastAPI(title="breeze2", lifespan=lifespan)
 app.include_router(explorer_router)
+_mcp_app = mcp_server.http_app(app) if mcp_server is not None else None
 if _mcp_app is not None:
     app.router.routes.extend(_mcp_app.routes)  # POST /mcp (stateless MCP; see mcp_server.py)
 

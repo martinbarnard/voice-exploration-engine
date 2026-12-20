@@ -23,7 +23,9 @@ Anything that needs the GPU starts a job and answers at once (202) with the job;
 Each of the three POSTs takes "check": true to add a transcript check to the result (see check.py).
 """
 
+import asyncio
 import os
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -33,7 +35,7 @@ from ._log import log
 from .audio import SAMPLE_RATE, load_audio, wav_bytes
 from .check import transcript_check
 from .inference import validate_request
-from .jobs import JobError, Jobs
+from .jobs import ACTIVE, JobError, Jobs
 from .maps import TAGS, take_seed
 from .worker import WorkerError, describe
 
@@ -247,12 +249,18 @@ def speak(request: Request, body: SpeakIn):
 
 
 @router.get("/api/jobs/{job_id}")
-def get_job(request: Request, job_id: str, wait: float = 0):
+async def get_job(request: Request, job_id: str, wait: float = 0):
     """The job; with ?wait=N, hold up to N seconds (max 50) for it to finish."""
-    try:
-        return _jobs(request).get(job_id, wait=max(0.0, min(wait, MAX_WAIT)))
-    except KeyError:
-        raise HTTPException(404, "no such job (the server forgets jobs when it restarts)")
+    jobs, deadline = _jobs(request), time.monotonic() + max(0.0, min(wait, MAX_WAIT))
+    while True:  # async, so a waiting poll holds no thread, and stops when the caller goes away
+        try:
+            job = jobs.get(job_id)
+        except KeyError:
+            raise HTTPException(404, "no such job: ids are forgotten when the server restarts and after about "
+                                     "200 newer jobs have finished (saved audio stays; see the queue)")
+        if job["status"] not in ACTIVE or time.monotonic() >= deadline or await request.is_disconnected():
+            return job
+        await asyncio.sleep(0.25)
 
 
 @router.delete("/api/jobs/{job_id}")

@@ -115,14 +115,7 @@ scores and a listenable report) and `tools/import_sweep.py` (load a sweep into a
 
 The server speaks [MCP](https://modelcontextprotocol.io) at **http://localhost:8000/mcp** (revision
 2026-07-28, stateless; older clients are answered too), so a model can use the same maps, queue and
-files as the page. Claude Code picks it up from the `.mcp.json` in this repo; elsewhere:
-
-```sh
-claude mcp add --transport http breeze2-voices http://localhost:8000/mcp
-# or over stdio, as a client of the running server (needs the repo venv from ./setup.sh):
-claude mcp add breeze2-voices -e BREEZE2_SERVER=http://localhost:8000 -e PYTHONPATH="$PWD" -- \
-    "$PWD/.venv/bin/python" -m breeze2.mcp_server
-```
+files as the page. [Setting it up in a client](#connect-a-client) is below.
 
 | Tool | |
 |---|---|
@@ -147,10 +140,98 @@ The same jobs are plain HTTP: `POST /api/speak`, `POST /api/maps/{id}/render` an
 `GET /api/jobs/{job}?wait=30` returns it with `result` once done. Jobs are forgotten on restart;
 saved audio is not.
 
-`/mcp` has no login, like the rest of the server. It only accepts requests addressed to
-`localhost`; to reach it from another machine list that name in `BREEZE2_MCP_ALLOWED_HOSTS` and set
-`BREEZE2_PUBLIC_URL` so audio links point at this host. Tests: `python -m unittest discover tests`
-and `tools/mcp_smoke.py` (which writes a test map, so aim it at a throwaway server).
+Tests: `python -m unittest discover tests`, and `tools/mcp_smoke.py <server-url>` (it writes a test
+map, so aim it at a throwaway server).
+
+### Connect a client
+
+Two ways in; every client below takes one or both.
+
+- **HTTP** — `http://localhost:8000/mcp`, served by the container. Nothing to install on the client.
+- **stdio** — the client launches `python -m breeze2.mcp_server`, which talks to the running server.
+  Needs this repo and a Python with `mcp` and `httpx` (`./setup.sh` makes `.venv`, or
+  `python -m venv .venv && .venv/bin/pip install mcp==2.4.0`). Use it where a client can't reach
+  `localhost` over HTTP.
+
+Either way the server must be running (`docker compose up -d`; check with
+`curl -s localhost:8000/health`). In the snippets, `REPO` stands for the absolute path of this folder.
+A tool call can take up to about 45 s, so raise any client timeout that defaults to 60 s.
+
+**Claude Code.** In this folder it reads `.mcp.json` and asks once to approve the server. Anywhere else:
+
+```sh
+claude mcp add --transport http --scope user breeze2-voices http://localhost:8000/mcp
+# or stdio (keep --transport between the --env flags and the name):
+claude mcp add --env BREEZE2_SERVER=http://localhost:8000 --env PYTHONPATH=REPO \
+    --transport stdio --scope user breeze2-voices -- REPO/.venv/bin/python -m breeze2.mcp_server
+```
+
+Check with `claude mcp list`, or `/mcp` inside a session. HTTP servers get 60 s per request unless
+the entry sets `"timeout"` (milliseconds), as the `.mcp.json` here does.
+
+**Claude Desktop.** Settings → Developer → Edit Config (`claude_desktop_config.json`), stdio only,
+then quit and reopen the app:
+
+```json
+{ "mcpServers": { "breeze2-voices": {
+    "command": "REPO/.venv/bin/python", "args": ["-m", "breeze2.mcp_server"],
+    "env": { "BREEZE2_SERVER": "http://localhost:8000", "PYTHONPATH": "REPO" } } } }
+```
+
+**claude.ai in a browser** connects from Anthropic's servers, so it cannot reach `localhost`. It
+needs a public HTTPS address on port 443 in front of this server, and this server has no login: put
+your own authentication in front before doing that.
+
+**Codex CLI** (`~/.codex/config.toml`; check with `codex mcp list`):
+
+```toml
+[mcp_servers.breeze2_voices]
+url = "http://localhost:8000/mcp"
+tool_timeout_sec = 120        # default is 60
+```
+
+For stdio use `command = "REPO/.venv/bin/python"`, `args = ["-m", "breeze2.mcp_server"]` and an
+`[mcp_servers.breeze2_voices.env]` table with `BREEZE2_SERVER` and `PYTHONPATH`.
+
+**Gemini CLI** (`~/.gemini/settings.json`; check with `gemini mcp list` or `/mcp`). The key is
+`httpUrl`; plain `url` means the older SSE transport and will not work:
+
+```json
+{ "mcpServers": { "breeze2-voices": { "httpUrl": "http://localhost:8000/mcp" } } }
+```
+
+**Cursor** (`~/.cursor/mcp.json` or `.cursor/mcp.json`) and **LM Studio** (`~/.lmstudio/mcp.json`,
+from the Program tab → Install → Edit mcp.json; this is how a local model gets the tools) share one
+format:
+
+```json
+{ "mcpServers": { "breeze2-voices": { "url": "http://localhost:8000/mcp" } } }
+```
+
+If the `url` form is refused, use the stdio entry from the Claude Desktop snippet (add
+`"type": "stdio"` for Cursor). LM Studio asks before each tool call until you allow the tool.
+
+**VS Code (Copilot).** A workspace-root `.mcp.json` in the same shape as this repo's, with
+`"type": "http"` and the `url`; start it from "MCP: List Servers".
+
+**Open WebUI.** Admin Settings → Integrations → add an MCP (Streamable HTTP) connection. From a
+Docker install the address is `http://host.docker.internal:8000/mcp`, and that host name must be
+listed in `BREEZE2_MCP_ALLOWED_HOSTS`.
+
+**Anything else** that speaks MCP over Streamable HTTP or stdio works the same way; clients on the
+2025 revisions are answered too. Only Claude Code and the Python SDK client have been run against
+this server; the other entries follow each client's documentation as of December 2026.
+
+**From another machine.** `/mcp` has no login, like the rest of the server, and only answers
+requests addressed to `localhost`. To use it across your network, set in the environment before
+`docker compose up -d`:
+
+```sh
+export BREEZE2_MCP_ALLOWED_HOSTS=voicebox.lan:8000     # the host:port clients will type
+export BREEZE2_PUBLIC_URL=http://voicebox.lan:8000     # so audio links point at this machine
+```
+
+Results then carry a `url` the client can fetch; `path` is only meaningful on this machine.
 
 ---
 

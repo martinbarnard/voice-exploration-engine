@@ -27,6 +27,7 @@ BASE = os.environ.get("BREEZE2_SERVER", "http://127.0.0.1:8000").rstrip("/")
 # What a client that is not on this machine should use in place of BASE to fetch audio.
 PUBLIC = os.environ.get("BREEZE2_PUBLIC_URL", BASE).rstrip("/")
 MAX_WAIT = 45  # seconds one tool call may block; clients commonly time out at 60
+_app = None  # set by http_app(): the breeze2 server this endpoint is part of, called in-process
 
 mcp = MCPServer(
     "breeze2-voices",
@@ -51,8 +52,11 @@ mcp = MCPServer(
 
 
 async def _api(method: str, path: str, *, timeout: float = 30, **kw) -> Any:
+    # Served from inside the breeze2 server, call it in-process: no port to guess, no network hop.
+    where = dict(transport=httpx.ASGITransport(app=_app), base_url="http://breeze2") if _app is not None \
+        else dict(base_url=BASE)
     try:
-        async with httpx.AsyncClient(base_url=BASE, timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, **where) as client:
             res = await client.request(method, path, **kw)
     except httpx.HTTPError as e:
         raise ToolError(f"breeze2 server not reachable at {BASE} ({type(e).__name__}). "
@@ -94,7 +98,12 @@ def _job(job: dict) -> dict:
 
 async def _start(path: str, body: dict, wait_seconds: int) -> dict:
     job = await _api("POST", path, json=body)
-    return await _wait(job["id"], wait_seconds) if wait_seconds > 0 else _job(job)
+    if wait_seconds <= 0:
+        return _job(job)
+    try:
+        return await _wait(job["id"], wait_seconds)
+    except ToolError as e:  # the job is queued: never lose its id, or the model would start it again
+        return _job(job) | {"note": f"started, but checking on it failed ({e}); do not start it again"}
 
 
 async def _wait(job_id: str, seconds: int) -> dict:
@@ -111,7 +120,7 @@ async def engine() -> dict:
     """Is the voice server up, is the model loaded, and what is in the queue?"""
     health = await _api("GET", "/health")
     q = await _api("GET", "/api/queue")
-    return {"server": BASE, "model_loaded": health["loaded"], "busy": health["busy"],
+    return {"server": PUBLIC, "page": f"{PUBLIC}/explorer", "model_loaded": health["loaded"], "busy": health["busy"],
             "last_error": health.get("last_error"), "unloads_after_idle_s": health.get("idle_timeout"),
             "jobs_waiting_or_running": sum(j["status"] != "failed" for j in q["jobs"]),
             "data_folder": q["folder"]}
@@ -227,8 +236,10 @@ async def bake(map_id: str, render_id: str) -> dict:
     return await _api("POST", f"/api/maps/{map_id}/renders/{render_id}/bake")
 
 
-def http_app():
-    """The stateless HTTP endpoint (/mcp), for mounting in the breeze2 server."""
+def http_app(app=None):
+    """The stateless HTTP endpoint (/mcp), for mounting in the breeze2 server `app`."""
+    global _app
+    _app = app
     from mcp.server.transport_security import TransportSecuritySettings
     hosts = ["localhost:*", "127.0.0.1:*", "[::1]:*"]
     hosts += [h.strip() for h in os.environ.get("BREEZE2_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]

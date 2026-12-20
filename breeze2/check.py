@@ -14,9 +14,11 @@ import difflib
 import os
 import re
 import threading
+import time
 
 _lock = threading.Lock()
 _model = None
+_load_failed: tuple[float, str] | None = None  # (when, why): don't retry a failed load on every job
 
 # Inline events such as (laugh) or [笑] are performed, not spoken: leave them out of the comparison.
 _EVENT = re.compile(r"\([a-z_ ]{1,20}\)|\[[^\]]{1,12}\]", re.IGNORECASE)
@@ -36,7 +38,9 @@ def match(expected: str, heard: str) -> float:
 
 
 def _load():
-    global _model
+    global _model, _load_failed
+    if _model is None and _load_failed and time.monotonic() - _load_failed[0] < 600:
+        raise RuntimeError(_load_failed[1])
     if _model is None:
         from faster_whisper import WhisperModel  # optional dependency
         root = os.path.join(os.environ.get("BREEZE2_MODEL_DIR")
@@ -48,6 +52,9 @@ def _load():
 
 def transcript_check(wav_path: str, expected: str) -> dict:
     """{"available", "heard", "match", "note"} — never raises."""
+    global _load_failed
+    if not words(expected):
+        return {"available": False, "note": "transcript check only covers English text"}
     try:
         with _lock:
             model = _load()
@@ -59,7 +66,10 @@ def transcript_check(wav_path: str, expected: str) -> dict:
     except ImportError:
         return {"available": False, "note": "transcript check needs the faster-whisper package"}
     except Exception as e:
-        return {"available": False, "note": f"transcript check failed: {type(e).__name__}: {e}"[:300]}
+        note = f"transcript check failed: {type(e).__name__}: {e}"[:300]
+        if _model is None and not _load_failed or (_model is None and time.monotonic() - _load_failed[0] >= 600):
+            _load_failed = (time.monotonic(), note)  # the recogniser would not load (e.g. no download)
+        return {"available": False, "note": note}
     score = match(expected, heard)
     note = ("words match" if score >= 0.9 else "some words differ" if score >= 0.7
             else "many words differ or are missing")

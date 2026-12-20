@@ -29,25 +29,41 @@ class Jobs:
         self._jobs: dict[str, dict] = {}  # insertion order = submission order
         self._queue: queue.Queue = queue.Queue()
         self._keep = keep_finished
+        self._closed = False
         threading.Thread(target=self._loop, daemon=True, name="breeze2-jobs").start()
 
     def submit(self, fn, **info) -> dict:
         """Queue fn() (run later on the job thread; returns the result record) and return the job."""
         jid = uuid.uuid4().hex[:10]
-        with self._cond:
+        with self._cond:  # queued under the lock, so run order always matches `ahead`
+            if self._closed:
+                raise JobError("the server is shutting down")
             self._jobs[jid] = {"id": jid, "status": "queued", "created": time.time(), **info}
-        self._queue.put((jid, fn))
+            self._queue.put((jid, fn))
         return self.get(jid)
+
+    def close(self) -> None:
+        """Stop taking work and fail whatever has not started (call before stopping the worker)."""
+        with self._cond:
+            self._closed = True
+            for job in self._jobs.values():
+                if job["status"] == "queued":
+                    job.update(status="failed", error="the server shut down before this started",
+                               finished=time.time())
+            self._cond.notify_all()
 
     def _loop(self) -> None:
         while True:
             jid, fn = self._queue.get()
+            with self._cond:
+                if self._closed or self._jobs.get(jid, {}).get("status") != "queued":
+                    continue
             self._set(jid, status="running", started=time.time())
             try:
                 result = fn()
             except JobError as e:
                 self._set(jid, status="failed", error=str(e)[:500], finished=time.time())
-            except Exception as e:  # a bug, not a user error: still never leave the job running
+            except BaseException as e:  # a bug, not a user error: never leave the job running or lose this thread
                 self._set(jid, status="failed", error=f"{type(e).__name__}: {e}"[:500], finished=time.time())
             else:
                 self._set(jid, status="done", result=result, finished=time.time())

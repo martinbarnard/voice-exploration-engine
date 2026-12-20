@@ -458,14 +458,14 @@ async function settleWatched() {
   for (const [id, w] of [...watched]) {
     const listed = queue.jobs.find((j) => j.id === id);
     if (listed && listed.status !== "failed") continue;  // still queued or running
-    watched.delete(id);
-    if (listed) { w.reject(new Error(listed.error)); continue; }
-    try {
-      const job = await api(`/api/jobs/${id}`);
-      if (job.status === "done") w.resolve(job.result);
-      else if (job.status === "failed") w.reject(new Error(job.error));
-      else watched.set(id, w);  // it moved on between the two requests: look again next time
-    } catch (e) { w.reject(e); }
+    if (listed) { watched.delete(id); w.reject(new Error(listed.error)); continue; }
+    let res;
+    try { res = await fetch(`/api/jobs/${id}`); } catch { continue; }  // network blip: look again next time
+    if (res.status === 404) { watched.delete(id); w.reject(new Error("the server lost track of this job (was it restarted?)")); continue; }
+    if (!res.ok) continue;
+    const job = await res.json();
+    if (job.status === "done") { watched.delete(id); w.resolve(job.result); }
+    else if (job.status === "failed") { watched.delete(id); w.reject(new Error(job.error)); }
   }
 }
 // a job we just started takes a moment to register
@@ -556,8 +556,8 @@ async function requestRender(x, y) {
   const job = { x, y }; pending.push(job); updateQueue(); requestAnimationFrame(draw); kickQueue();
   try {
     const m = map, rec = await startJob(`/api/maps/${m.id}/render`, { x, y });
-    if (m !== map) return;  // the map was switched while this rendered; it is saved and shows on return
-    map.renders.push(rec); selected = key(rec.x, rec.y); activeId = rec.id;
+    if (m.id !== map.id) return;  // another map is open now; this take is saved and loads with its map
+    if (!map.renders.some((r) => r.id === rec.id)) map.renders.push(rec); selected = key(rec.x, rec.y); activeId = rec.id;
     renderPanel(); const a = document.querySelector(`.take[data-id="${rec.id}"] audio`); if (a) a.play().catch(() => {});
   } catch (e) {
     $("hover").innerHTML = ""; const s = document.createElement("span"); s.className = "error";
