@@ -106,7 +106,9 @@ saved clone and piece of speech with Play and Download; it survives a page reloa
 
 Maps live in `BREEZE2_DATA_DIR` (`~/.local/share/breeze2`, mounted at `/data`); baked references in
 its `baked/` folder, clones in `clones/` and description-only speech in `generated/` (each a WAV
-plus a `.json` with the text and where it came from). Research tools: `tools/steer_sweep.py` (1-D sweeps with speaker-similarity
+plus a `.json` with the text and where it came from). `GET /api/baked/{stem}.json` gives a baked
+voice as a "voice card" (`voice-card/1`: clip URL, path, sha256, transcript, description, origin)
+for other services to consume; `GET /api/baked?cards=1` gives all of them. Research tools: `tools/steer_sweep.py` (1-D sweeps with speaker-similarity
 scores and a listenable report) and `tools/import_sweep.py` (load a sweep into a map).
 
 ---
@@ -123,6 +125,7 @@ files as the page. [Setting it up in a client](#connect-a-client) is below.
 | `load_model`, `unload_model` | Warm the model up before a batch; free the GPU at once when done. Unload never interrupts a job. |
 | `list_maps`, `get_map` | Maps, their axes and probe, and every take with tags and notes. |
 | `list_baked_voices` | The voices you have baked, each with what `clone` needs to use it. |
+| `export_voice` | One baked voice as a voice card, to hand to another service. |
 | `create_map` | A new map around an origin voice. |
 | `render_point` | Render a take at (x, y). |
 | `clone` | Say new text in a take's voice. |

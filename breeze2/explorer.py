@@ -10,6 +10,7 @@ Voice explorer: a 2D plane of steering offsets around an origin voice.
   PATCH /api/maps/{id}/renders/{render}  {tags, note, reviewed}
   POST  /api/maps/{id}/renders/{render}/bake       save as a clone reference
   GET   /api/baked                                 baked references       GET /api/baked/{stem}.wav
+  GET   /api/baked/{stem}.json                     one as a voice-card/1  GET /api/baked?cards=1 for all
 
 Anything that needs the GPU starts a job and answers at once (202) with the job; poll it:
 
@@ -199,9 +200,24 @@ def bake(request: Request, map_id: str, render_id: str):
         raise HTTPException(404, "no such render")
 
 
+def _base_url(request: Request) -> str:
+    """Where a client should fetch audio from: the configured public address, else the one it called."""
+    return (os.environ.get("BREEZE2_PUBLIC_URL") or str(request.base_url)).rstrip("/")
+
+
 @router.get("/api/baked")
-def list_baked(request: Request):
+def list_baked(request: Request, cards: bool = False):
+    if cards:
+        return _store(request).baked_cards(_base_url(request))
     return _store(request).list_baked()
+
+
+@router.get("/api/baked/{stem}.json")
+def baked_card(request: Request, stem: str):
+    try:
+        return _store(request).baked_card(stem, _base_url(request))
+    except KeyError:
+        raise HTTPException(404, "no such baked voice")
 
 
 @router.get("/api/baked/{stem}.wav")

@@ -12,6 +12,7 @@ A map is an origin voice (description + seed), two steering axes (phrase pairs),
 the probe text every point speaks, and the renders made so far with their tags.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -164,7 +165,8 @@ class MapStore:
         stem = f"{m['id']}_x{rec['x']:+.2f}_y{rec['y']:+.2f}_seed{rec['seed']}"
         wav = os.path.join(self.baked_dir, stem + ".wav")
         txt = os.path.join(self.baked_dir, stem + ".txt")
-        shutil.copyfile(self.audio_path(map_id, render_id), wav)
+        shutil.copyfile(self.audio_path(map_id, render_id), wav + ".tmp")
+        os.replace(wav + ".tmp", wav)  # whole or not at all: a voice card hashes this file
         with open(txt, "w", encoding="utf-8") as f:
             f.write(m["probe"])
         folder = os.path.join(self.display_root, "baked")
@@ -178,40 +180,90 @@ class MapStore:
             raise KeyError(stem)
         return os.path.join(self.baked_dir, stem + ".wav")
 
+    def _baked(self, stem: str, maps: dict) -> dict | None:
+        """One baked voice, tied back to its take if that still exists; None if it is not a usable reference."""
+        m = self._BAKED.fullmatch(stem)
+        wav = os.path.join(self.baked_dir, stem + ".wav")
+        if not m or not os.path.isfile(wav):
+            return None
+        try:
+            with open(os.path.join(self.baked_dir, stem + ".txt"), encoding="utf-8") as f:
+                transcript = f.read().strip()
+            mtime = os.path.getmtime(wav)
+        except OSError:
+            return None  # a reference needs its transcript
+        folder = os.path.join(self.display_root, "baked")
+        rec = {"stem": stem, "map_id": m["map_id"], "x": float(m["x"]), "y": float(m["y"]), "seed": int(m["seed"]),
+               "transcript": transcript, "wav": os.path.join(folder, stem + ".wav"),
+               "txt": os.path.join(folder, stem + ".txt"),
+               "baked": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mtime))}
+        if m["map_id"] not in maps:
+            try:
+                maps[m["map_id"]] = self.get(m["map_id"])
+            except (KeyError, OSError, ValueError):
+                maps[m["map_id"]] = None
+        src = maps[m["map_id"]]
+        try:  # a half-written or hand-edited map counts as a missing one
+            found = {"map_name": src["name"], "description": src["origin"]["description"]}
+            take = next((r for r in src["renders"]
+                         if r["seed"] == rec["seed"] and r["x"] == rec["x"] and r["y"] == rec["y"]), None)
+            if take:
+                found.update(render_id=take["id"], tags=take["tags"], note=take.get("note", ""))
+            rec.update(found)
+        except (KeyError, TypeError):
+            pass
+        return rec
+
     def list_baked(self) -> list[dict]:
         """Baked voices (reference WAV + transcript), newest first, each tied back to its take if it still exists."""
         if not os.path.isdir(self.baked_dir):
             return []
-        out, maps = [], {}
-        folder = os.path.join(self.display_root, "baked")
-        for name in os.listdir(self.baked_dir):
-            m = self._BAKED.fullmatch(name[:-4]) if name.endswith(".wav") else None
-            if not m:
-                continue
-            stem, wav = name[:-4], os.path.join(self.baked_dir, name)
+        maps: dict = {}
+        out = [self._baked(name[:-4], maps) for name in os.listdir(self.baked_dir) if name.endswith(".wav")]
+        return sorted((r for r in out if r), key=lambda r: r["baked"], reverse=True)
+
+    def _card(self, rec: dict, base_url: str) -> dict:
+        """A baked voice as a voice-card/1: what another service needs to use the voice, in one object.
+
+        sha256 is of the WAV as it is now: baking the same take again keeps the stem, so the hash is
+        how a consumer that caches per voice learns the clip changed.
+        """
+        from urllib.parse import quote
+
+        import soundfile as sf
+
+        with open(os.path.join(self.baked_dir, rec["stem"] + ".wav"), "rb") as f:
+            data = f.read()
+        audio = {"url": f"{base_url.rstrip('/')}/api/baked/{quote(rec['stem'])}.wav", "path": rec["wav"],
+                 "sha256": hashlib.sha256(data).hexdigest(), "seconds": None, "sample_rate": None}
+        try:
+            info = sf.info(os.path.join(self.baked_dir, rec["stem"] + ".wav"))
+            audio.update(seconds=round(info.frames / info.samplerate, 2), sample_rate=info.samplerate)
+        except Exception:  # noqa: BLE001 - an unreadable WAV still has a card; the consumer decides
+            pass
+        return {"format": "voice-card/1", "id": rec["stem"], "name": rec.get("map_name"),
+                "description": rec.get("description"), "transcript": rec["transcript"], "audio": audio,
+                "kind": "speech",
+                "source": {"engine": "breeze2", "map_id": rec["map_id"], "render_id": rec.get("render_id"),
+                           "x": rec["x"], "y": rec["y"], "seed": rec["seed"]},
+                "tags": rec.get("tags", []), "note": rec.get("note", ""), "created": rec["baked"]}
+
+    def baked_card(self, stem: str, base_url: str) -> dict:
+        rec = self._baked(stem, {})
+        if rec is None:
+            raise KeyError(stem)
+        try:
+            return self._card(rec, base_url)
+        except OSError:  # removed while we were reading it
+            raise KeyError(stem) from None
+
+    def baked_cards(self, base_url: str) -> list[dict]:
+        out = []
+        for rec in self.list_baked():
             try:
-                with open(os.path.join(self.baked_dir, stem + ".txt"), encoding="utf-8") as f:
-                    transcript = f.read().strip()
+                out.append(self._card(rec, base_url))
             except OSError:
-                continue  # a reference needs its transcript
-            rec = {"stem": stem, "map_id": m["map_id"], "x": float(m["x"]), "y": float(m["y"]), "seed": int(m["seed"]),
-                   "transcript": transcript, "wav": os.path.join(folder, name),
-                   "txt": os.path.join(folder, stem + ".txt"),
-                   "baked": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(wav)))}
-            if m["map_id"] not in maps:
-                try:
-                    maps[m["map_id"]] = self.get(m["map_id"])
-                except (KeyError, OSError, ValueError):
-                    maps[m["map_id"]] = None
-            src = maps[m["map_id"]]
-            if src:
-                rec["map_name"], rec["description"] = src["name"], src["origin"]["description"]
-                take = next((r for r in src["renders"]
-                             if r["seed"] == rec["seed"] and r["x"] == rec["x"] and r["y"] == rec["y"]), None)
-                if take:
-                    rec.update(render_id=take["id"], tags=take["tags"], note=take.get("note", ""))
-            out.append(rec)
-        out.sort(key=lambda r: r["baked"], reverse=True)
+                pass
         return out
 
     # ── saved speech: clones of a take, and speech from a description ───────

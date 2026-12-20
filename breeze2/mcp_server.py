@@ -17,6 +17,7 @@ the stateless spec recommends.)
 
 import os
 from typing import Annotated, Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server import MCPServer
@@ -182,10 +183,27 @@ async def list_baked_voices() -> list[dict]:
     Each has the origin description, where on its map it sits, the transcript its reference clip
     speaks, and file paths. When map_id and render_id are present, pass them to `clone` to say new
     text in that voice; without render_id the take is gone from its map and only the files remain.
+    To hand a voice to another service (the singing-engine's `sing`, say), pass its stem to
+    `export_voice` and give that service the card.
     """
-    from urllib.parse import quote
     baked = await _api("GET", "/api/baked")
     return [{**b, "url": f"{PUBLIC}/api/baked/{quote(b['stem'])}.wav"} for b in baked]
+
+
+@mcp.tool()
+async def export_voice(
+    stem: Annotated[str, Field(description="A baked voice's `stem`, from list_baked_voices.")],
+) -> dict:
+    """A baked voice as a voice card ("voice-card/1"): one object another service can use the voice from.
+
+    It carries the reference clip (url, path on the server's machine, sha256, length), the exact
+    transcript the clip speaks, the voice's name and description, and where it came from. The sha256
+    changes when the voice is baked again, so a service that caches per voice knows to start over.
+    name, description and source.render_id are null when the map or the take has since been removed.
+    """
+    card = await _api("GET", f"/api/baked/{quote(stem, safe='')}.json")
+    card["audio"]["url"] = f"{PUBLIC}/api/baked/{quote(card['id'])}.wav"
+    return card
 
 
 @mcp.tool()

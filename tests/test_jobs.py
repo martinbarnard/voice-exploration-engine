@@ -3,7 +3,9 @@
   .venv/bin/python -m unittest discover tests
 """
 
+import hashlib
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -164,6 +166,55 @@ class RoutesTest(unittest.TestCase):
         wav = self.http.get(f"/api/baked/{b['stem']}.wav")
         self.assertEqual((wav.status_code, wav.content[:4]), (200, b"RIFF"))
         self.assertEqual(self.http.get("/api/baked/..%2Fmaps%2Fx.wav").status_code, 404)
+
+    def test_voice_card_follows_the_clip(self):
+        mid = self.map["id"]
+        take = self.done(self.http.post(f"/api/maps/{mid}/render", json={"x": 2, "y": 2}))
+        self.http.patch(f"/api/maps/{mid}/renders/{take['id']}", json={"tags": ["keeper"], "note": "nice"})
+        stem = self.http.post(f"/api/maps/{mid}/renders/{take['id']}/bake").json()["stem"]
+        card = self.http.get(f"/api/baked/{stem}.json").json()
+        wav = self.http.get(card["audio"]["url"])  # the card's own link, + signs and all
+        self.assertEqual((wav.status_code, wav.content[:4]), (200, b"RIFF"))
+        self.assertEqual(card["audio"]["sha256"], hashlib.sha256(wav.content).hexdigest())
+        self.assertEqual((card["format"], card["id"], card["name"], card["transcript"], card["description"]),
+                         ("voice-card/1", stem, "t", "Hello.", "A calm voice."))
+        self.assertEqual((card["audio"]["seconds"], card["audio"]["sample_rate"]), (0.1, 24000))
+        self.assertTrue(card["audio"]["path"].endswith(stem + ".wav"))
+        self.assertEqual(card["source"], {"engine": "breeze2", "map_id": mid, "render_id": take["id"],
+                                          "x": 2.0, "y": 2.0, "seed": take["seed"]})
+        self.assertEqual((card["tags"], card["note"]), (["keeper"], "nice"))
+        self.assertIn(card, self.http.get("/api/baked", params={"cards": 1}).json())
+        self.assertNotIn("format", self.http.get("/api/baked").json()[0])  # the plain listing is unchanged
+
+        # The same take baked again with different audio keeps its stem: only the hash says so.
+        path = os.path.join(_TMP.name, "baked", stem + ".wav")
+        with open(path, "ab") as f:
+            f.write(b"\0\0")
+        again = self.http.get(f"/api/baked/{stem}.json").json()
+        self.assertEqual(again["id"], card["id"])
+        self.assertNotEqual(again["audio"]["sha256"], card["audio"]["sha256"])
+
+        # A voice outlives its map: still a card, with the parts that came from the map empty.
+        os.rename(os.path.join(_TMP.name, "maps", mid + ".json"), os.path.join(_TMP.name, "maps", mid + ".gone"))
+        try:
+            orphan = self.http.get(f"/api/baked/{stem}.json").json()
+        finally:
+            os.rename(os.path.join(_TMP.name, "maps", mid + ".gone"), os.path.join(_TMP.name, "maps", mid + ".json"))
+        self.assertEqual((orphan["name"], orphan["source"]["render_id"], orphan["transcript"], orphan["tags"]),
+                         (None, None, "Hello.", []))
+        with open(os.path.join(_TMP.name, "maps", "broken-map.json"), "w") as f:
+            f.write("{}")  # a map file with nothing in it
+        for ext in ("wav", "txt"):
+            shutil.copyfile(os.path.join(_TMP.name, "baked", f"{stem}.{ext}"),
+                            os.path.join(_TMP.name, "baked", f"broken-map_x+0.00_y+0.00_seed5.{ext}"))
+        try:
+            broken = self.http.get("/api/baked/broken-map_x+0.00_y+0.00_seed5.json")
+            self.assertEqual((broken.status_code, broken.json()["name"]), (200, None))
+            self.assertEqual(self.http.get("/api/baked").status_code, 200)
+        finally:
+            os.remove(os.path.join(_TMP.name, "maps", "broken-map.json"))
+        self.assertEqual(self.http.get("/api/baked/nosuch_x+0.00_y+0.00_seed1.json").status_code, 404)
+        self.assertEqual(self.http.get("/api/baked/..%2Fmaps%2Fx.json").status_code, 404)
 
     def test_failed_job_is_listed_until_dismissed(self):
         res = self.http.post("/api/speak", json={"text": "FAIL", "description": "x"})

@@ -60,6 +60,10 @@ async def drive(client, label):
         assert os.path.basename(rec["path"]).endswith(".wav") and rec["url"].startswith("http"), rec
         print(f"[{label}] {rec['kind']}: {rec['duration']}s seed {rec['seed']} check={rec.get('check')}")
     baked = await call(client, "bake", map_id=m["map_id"], render_id=take["render_id"])
+    voice = next(v for v in await call(client, "list_baked_voices") if v.get("render_id") == take["render_id"])
+    card = await call(client, "export_voice", stem=voice["stem"])
+    assert card["format"] == "voice-card/1" and card["audio"]["url"] == voice["url"], card
+    assert len(card["audio"]["sha256"]) == 64 and card["transcript"] == "Testing, one two three.", card
     q = await call(client, "queue", saved_limit=5)
     assert any(s["id"] == cloned["id"] for s in q["saved"]), q["saved"]
     res = await client.call_tool("wait", {"job_id": "nosuchjob0"})
