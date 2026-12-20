@@ -6,26 +6,40 @@ Voice explorer: a 2D plane of steering offsets around an origin voice.
   GET   /api/tags                                  feedback tags
   GET   /api/maps                 POST /api/maps   list / create maps
   GET   /api/maps/{id}                             map + renders
-  POST  /api/maps/{id}/render     {x, y}           render the next take at (x, y)
   GET   /api/maps/{id}/audio/{render}.wav
   PATCH /api/maps/{id}/renders/{render}  {tags, note, reviewed}
   POST  /api/maps/{id}/renders/{render}/bake       save as a clone reference
+
+Anything that needs the GPU starts a job and answers at once (202) with the job; poll it:
+
+  POST  /api/maps/{id}/render     {x, y}           render the next take at (x, y)
+  POST  /api/maps/{id}/renders/{render}/clone  {text}   say new text in this take's voice; saved
+  POST  /api/speak   {text, description, seed}     speech from a description, no map; saved
+  GET   /api/jobs/{job}?wait=30                    the job; `result` once status is "done"
+  DELETE /api/jobs/{job}                           forget a finished job (saved audio stays)
+  GET   /api/queue                                 jobs queued/running/failed + saved speech
+  GET   /api/saved/{clone|speech}/{id}.wav
+
+Each of the three POSTs takes "check": true to add a transcript check to the result (see check.py).
 """
 
 import os
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ._log import log
-from .audio import SAMPLE_RATE, wav_bytes
+from .audio import SAMPLE_RATE, load_audio, wav_bytes
+from .check import transcript_check
+from .inference import validate_request
+from .jobs import JobError, Jobs
 from .maps import TAGS, take_seed
 from .worker import WorkerError, describe
 
 router = APIRouter()
 _PAGE = os.path.join(os.path.dirname(__file__), "static", "explorer.html")
+MAX_WAIT = 50.0  # seconds a poll may hold the connection
 
 
 class AxisIn(BaseModel):
@@ -48,6 +62,7 @@ class MapIn(BaseModel):
 class RenderIn(BaseModel):
     x: float
     y: float
+    check: bool = False
 
 
 class RenderPatch(BaseModel):
@@ -56,8 +71,26 @@ class RenderPatch(BaseModel):
     reviewed: bool | None = None
 
 
+class CloneIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    check: bool = False
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    description: str = Field(min_length=1, max_length=1000)
+    seed: int = Field(default=-1, ge=-1, le=2**31 - 1)  # -1 = pick one; it is reported back
+    temperature: float = Field(default=0.8, gt=0, le=2)
+    cfg: float = Field(default=4.0, ge=1, le=10)
+    check: bool = False
+
+
 def _store(request: Request):
     return request.app.state.maps
+
+
+def _jobs(request: Request) -> Jobs:
+    return request.app.state.jobs
 
 
 def _get_map(request: Request, map_id: str) -> dict:
@@ -65,6 +98,14 @@ def _get_map(request: Request, map_id: str) -> dict:
         return _store(request).get(map_id)
     except KeyError:
         raise HTTPException(404, f"no map {map_id}")
+
+
+def _run(worker, **job):
+    """worker.run with failures turned into a message fit for the queue."""
+    try:
+        return worker.run(**job)
+    except WorkerError as e:
+        raise JobError(describe(e)[1])
 
 
 @router.get("/explorer", include_in_schema=False)
@@ -96,31 +137,33 @@ def get_map(request: Request, map_id: str):
     return _get_map(request, map_id)
 
 
-@router.post("/api/maps/{map_id}/render")
-async def render(request: Request, map_id: str, body: RenderIn):
+@router.post("/api/maps/{map_id}/render", status_code=202)
+def render(request: Request, map_id: str, body: RenderIn):
     m = _get_map(request, map_id)
     lim = m["range"]
     if not (-lim <= body.x <= lim and -lim <= body.y <= lim):
         raise HTTPException(400, f"point outside the map (±{lim})")
     x, y = round(body.x, 2) + 0.0, round(body.y, 2) + 0.0  # +0.0 folds -0.0 into 0.0
-    store = _store(request)
-    take = store.next_take(m, x, y)
-    seed = take_seed(m["origin"]["seed"], take)
-    job = dict(
-        text=m["probe"], description=m["origin"]["description"], seed=seed,
-        cfg_scale=m["cfg"], temperature=m["temperature"], max_new_tokens=400,
-        steer={"axes": [[ax["a"], ax["b"]] for ax in m["axes"]], "coords": [x, y], "mode": m["mode"]},
-    )
-    worker = request.app.state.worker
-    try:
-        wav, used_seed, _mode = await run_in_threadpool(lambda: worker.run(**job))
-    except WorkerError as e:
-        status, detail = describe(e)
-        raise HTTPException(status, detail)
-    rec = store.add_render(map_id, x=x, y=y, take=take, seed=used_seed,
-                           wav_bytes=wav_bytes(wav), duration=len(wav) / SAMPLE_RATE)
-    log(f"[breeze2] explorer {map_id} ({x:+.2f}, {y:+.2f}) take {take} seed {used_seed}")
-    return rec
+    store, worker = _store(request), request.app.state.worker
+
+    def work():
+        m = store.get(map_id)  # read again: takes queued before this one may have landed
+        take = store.next_take(m, x, y)
+        wav, used_seed, _mode = _run(
+            worker, text=m["probe"], description=m["origin"]["description"],
+            seed=take_seed(m["origin"]["seed"], take), cfg_scale=m["cfg"], temperature=m["temperature"],
+            max_new_tokens=400,
+            steer={"axes": [[ax["a"], ax["b"]] for ax in m["axes"]], "coords": [x, y], "mode": m["mode"]})
+        rec = store.add_render(map_id, x=x, y=y, take=take, seed=used_seed,
+                               wav_bytes=wav_bytes(wav), duration=len(wav) / SAMPLE_RATE)
+        log(f"[breeze2] explorer {map_id} ({x:+.2f}, {y:+.2f}) take {take} seed {used_seed}")
+        out = {**rec, "kind": "render", "map_id": map_id, "text": m["probe"],
+               "path": os.path.join(store.display_root, "maps", map_id, f"{rec['id']}.wav")}
+        if body.check:
+            out["check"] = transcript_check(store.audio_path(map_id, rec["id"]), m["probe"])
+        return out
+
+    return _jobs(request).submit(work, kind="render", map_id=map_id, map_name=m["name"], x=x, y=y)
 
 
 @router.get("/api/maps/{map_id}/audio/{render_id}.wav")
@@ -149,3 +192,88 @@ def bake(request: Request, map_id: str, render_id: str):
         return _store(request).bake(map_id, render_id)
     except KeyError:
         raise HTTPException(404, "no such render")
+
+
+@router.post("/api/maps/{map_id}/renders/{render_id}/clone", status_code=202)
+def clone(request: Request, map_id: str, render_id: str, body: CloneIn):
+    """Say new text in a take's voice (the take + the map's probe are the reference) and save it."""
+    m = _get_map(request, map_id)
+    store, worker = _store(request), request.app.state.worker
+    rec = next((r for r in m["renders"] if r["id"] == render_id), None)
+    if rec is None or not os.path.isfile(store.audio_path(map_id, render_id)):
+        raise HTTPException(404, "no such render")
+    try:
+        ref = load_audio(store.audio_path(map_id, render_id))
+        validate_request(body.text, None, ref, m["probe"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    text = body.text.strip()
+
+    def work():
+        wav, seed, _mode = _run(worker, text=text, description=None, ref_audio=ref, ref_text=m["probe"],
+                                seed=-1, cfg_scale=4.0, temperature=0.8, top_k=50, max_new_tokens=2048)
+        out = store.add_clone(m, rec, text=text, seed=seed, wav_bytes=wav_bytes(wav),
+                              duration=len(wav) / SAMPLE_RATE)
+        log(f"[breeze2] explorer clone {out['id']} | {out['duration']:.2f}s | seed={seed}")
+        if body.check:
+            out = store.set_check(out, transcript_check(store.saved_path("clone", out["id"]), text))
+        return out
+
+    return _jobs(request).submit(work, kind="clone", map_id=map_id, map_name=m["name"],
+                                 render_id=render_id, x=rec["x"], y=rec["y"], text=text)
+
+
+@router.post("/api/speak", status_code=202)
+def speak(request: Request, body: SpeakIn):
+    """Speech from a description and seed, with no map. Saved under generated/."""
+    try:
+        text, description, _ref_text, _mode = validate_request(body.text, body.description)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store, worker = _store(request), request.app.state.worker
+
+    def work():
+        wav, seed, _mode = _run(worker, text=text, description=description, seed=body.seed,
+                                cfg_scale=body.cfg, temperature=body.temperature, top_k=50,
+                                max_new_tokens=2048)
+        out = store.add_speech(text=text, description=description, seed=seed, wav_bytes=wav_bytes(wav),
+                               duration=len(wav) / SAMPLE_RATE)
+        log(f"[breeze2] explorer speech {out['id']} | {out['duration']:.2f}s | seed={seed}")
+        if body.check:
+            out = store.set_check(out, transcript_check(store.saved_path("speech", out["id"]), text))
+        return out
+
+    return _jobs(request).submit(work, kind="speech", description=description, text=text)
+
+
+@router.get("/api/jobs/{job_id}")
+def get_job(request: Request, job_id: str, wait: float = 0):
+    """The job; with ?wait=N, hold up to N seconds (max 50) for it to finish."""
+    try:
+        return _jobs(request).get(job_id, wait=max(0.0, min(wait, MAX_WAIT)))
+    except KeyError:
+        raise HTTPException(404, "no such job (the server forgets jobs when it restarts)")
+
+
+@router.delete("/api/jobs/{job_id}")
+def dismiss_job(request: Request, job_id: str):
+    if not _jobs(request).dismiss(job_id):
+        raise HTTPException(404, "no such finished job")
+    return {"ok": True}
+
+
+@router.get("/api/queue")
+def queue(request: Request):
+    store = _store(request)
+    return {"jobs": _jobs(request).list(), "saved": store.list_saved(), "folder": store.display_root}
+
+
+@router.get("/api/saved/{kind}/{item_id}.wav")
+def saved_audio(request: Request, kind: str, item_id: str):
+    try:
+        path = _store(request).saved_path(kind, item_id)
+    except KeyError:
+        raise HTTPException(404, "no such file")
+    if not os.path.isfile(path):
+        raise HTTPException(404, "no such file")
+    return FileResponse(path, media_type="audio/wav")

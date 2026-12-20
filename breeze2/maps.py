@@ -5,6 +5,8 @@ Storage for explorer maps: one JSON file per map plus its rendered WAVs.
   <data_dir>/maps/<map_id>.json
   <data_dir>/maps/<map_id>/<render_id>.wav
   <data_dir>/baked/<map_id>_<render_id>.wav + .txt   (clone references)
+  <data_dir>/clones/<clone_id>.wav + .json           (new lines spoken by a cloned take)
+  <data_dir>/generated/<id>.wav + .json              (speech from a description, no map)
 
 A map is an origin voice (description + seed), two steering axes (phrase pairs),
 the probe text every point speaks, and the renders made so far with their tags.
@@ -34,6 +36,9 @@ TAGS = [
 TAG_IDS = {t["id"] for t in TAGS}
 
 
+_SAVED_KEYS = {"id", "text", "seed", "duration", "created", "filename"}
+
+
 def take_seed(origin_seed: int, take: int) -> int:
     """Take 0 uses the origin seed; later takes get distinct, reproducible seeds."""
     if take == 0:
@@ -51,6 +56,8 @@ class MapStore:
         # Where the data dir lives as the user sees it (differs inside a container).
         self.display_root = os.environ.get("BREEZE2_HOST_DATA_DIR") or os.path.abspath(data_dir)
         self.baked_dir = os.path.join(data_dir, "baked")
+        self.clones_dir = os.path.join(data_dir, "clones")
+        self.generated_dir = os.path.join(data_dir, "generated")
         os.makedirs(self.root, exist_ok=True)
         self._lock = threading.Lock()
 
@@ -162,3 +169,71 @@ class MapStore:
         folder = os.path.join(self.display_root, "baked")
         return {"wav": os.path.join(folder, stem + ".wav"), "txt": os.path.join(folder, stem + ".txt"),
                 "folder": folder, "stem": stem}
+
+    # ── saved speech: clones of a take, and speech from a description ───────
+    _SAVED = {"clone": "clones_dir", "speech": "generated_dir"}
+
+    def saved_path(self, kind: str, item_id: str, ext: str = "wav") -> str:
+        if kind not in self._SAVED or not re.fullmatch(r"[a-z0-9-]+", item_id):
+            raise KeyError(item_id)
+        return os.path.join(getattr(self, self._SAVED[kind]), f"{item_id}.{ext}")
+
+    def saved_display_path(self, kind: str, item_id: str) -> str:
+        """The WAV's path as the user sees it (outside any container)."""
+        return os.path.join(self.display_root, os.path.basename(getattr(self, self._SAVED[kind])), f"{item_id}.wav")
+
+    def _save(self, kind: str, rec: dict, wav_bytes: bytes) -> dict:
+        os.makedirs(getattr(self, self._SAVED[kind]), exist_ok=True)
+        rec = {**rec, "kind": kind, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "path": self.saved_display_path(kind, rec["id"])}
+        with open(self.saved_path(kind, rec["id"]), "wb") as f:
+            f.write(wav_bytes)
+        self._write_saved(rec)
+        return rec
+
+    def _write_saved(self, rec: dict) -> None:
+        path = self.saved_path(rec["kind"], rec["id"], "json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(rec, f, indent=1, ensure_ascii=False)
+        os.replace(path + ".tmp", path)  # the sidecar lands last: listed means complete
+
+    def add_clone(self, m: dict, rec: dict, *, text: str, seed: int, wav_bytes: bytes, duration: float) -> dict:
+        """Save a line spoken by a cloned take, with a sidecar saying what it is."""
+        return self._save("clone", {
+            "id": f"{m['id']}-{uuid.uuid4().hex[:8]}", "map_id": m["id"], "map_name": m["name"],
+            "render_id": rec["id"], "x": rec["x"], "y": rec["y"], "take_seed": rec["seed"], "text": text,
+            "seed": seed, "duration": round(duration, 2),
+            "filename": f"{m['id']}_seed{rec['seed']}_clone_seed{seed}.wav"}, wav_bytes)
+
+    def add_speech(self, *, text: str, description: str, seed: int, wav_bytes: bytes, duration: float) -> dict:
+        """Save speech made from a description alone."""
+        sid = f"{_slug(description)[:24].strip('-') or 'speech'}-{uuid.uuid4().hex[:8]}"
+        return self._save("speech", {
+            "id": sid, "description": description, "text": text, "seed": seed,
+            "duration": round(duration, 2), "filename": f"{sid}_seed{seed}.wav"}, wav_bytes)
+
+    def set_check(self, rec: dict, check: dict) -> dict:
+        """Attach a transcript check to a saved item."""
+        rec = {**rec, "check": check}
+        self._write_saved(rec)
+        return rec
+
+    def list_saved(self, limit: int = 100) -> list[dict]:
+        """Saved clones and speech, newest first."""
+        out = []
+        for kind, attr in self._SAVED.items():
+            folder = getattr(self, attr)
+            if not os.path.isdir(folder):
+                continue
+            for name in os.listdir(folder):
+                if not name.endswith(".json"):
+                    continue
+                try:
+                    with open(os.path.join(folder, name), encoding="utf-8") as f:
+                        c = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(c, dict) and _SAVED_KEYS <= c.keys():  # skip files this app didn't write
+                    out.append({"kind": kind, **c})
+        out.sort(key=lambda c: c.get("created", ""), reverse=True)
+        return out[:limit]

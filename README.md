@@ -100,9 +100,57 @@ Every point is a fresh take (tiny nudges still change the audio from the first f
 out means a more different voice. Past about ±1–1.5 the description gets swamped and traits you
 didn't steer, like gender, can flip — that edge is what the shading maps.
 
+**Clone this voice** on a take says a new line in that voice. The **Queue** lists what is waiting
+and in progress (jobs run one at a time, first come first served), anything that failed, and every
+saved clone and piece of speech with Play and Download; it survives a page reload.
+
 Maps live in `BREEZE2_DATA_DIR` (`~/.local/share/breeze2`, mounted at `/data`); baked references in
-its `baked/` folder. Research tools: `tools/steer_sweep.py` (1-D sweeps with speaker-similarity
+its `baked/` folder, clones in `clones/` and description-only speech in `generated/` (each a WAV
+plus a `.json` with the text and where it came from). Research tools: `tools/steer_sweep.py` (1-D sweeps with speaker-similarity
 scores and a listenable report) and `tools/import_sweep.py` (load a sweep into a map).
+
+---
+
+## MCP: voices for a model
+
+The server speaks [MCP](https://modelcontextprotocol.io) at **http://localhost:8000/mcp** (revision
+2026-07-28, stateless; older clients are answered too), so a model can use the same maps, queue and
+files as the page. Claude Code picks it up from the `.mcp.json` in this repo; elsewhere:
+
+```sh
+claude mcp add --transport http breeze2-voices http://localhost:8000/mcp
+# or over stdio, as a client of the running server (needs the repo venv from ./setup.sh):
+claude mcp add breeze2-voices -e BREEZE2_SERVER=http://localhost:8000 -e PYTHONPATH="$PWD" -- \
+    "$PWD/.venv/bin/python" -m breeze2.mcp_server
+```
+
+| Tool | |
+|---|---|
+| `engine` | Is the server up, is the model loaded, how much is queued. |
+| `list_maps`, `get_map` | Maps, their axes and probe, and every take with tags and notes. |
+| `create_map` | A new map around an origin voice. |
+| `render_point` | Render a take at (x, y). |
+| `clone` | Say new text in a take's voice. |
+| `speak` | Say text in a voice made from a description and seed. |
+| `wait` | Wait for a job; returns the result, the error, or "still going". |
+| `queue` | Jobs waiting, running or failed, and recent saved audio. |
+| `annotate`, `bake` | Tag or note a take; save it as a clone reference. |
+
+Audio takes minutes, so `render_point`, `clone` and `speak` start a job, wait up to
+`wait_seconds` and otherwise return a `job_id` for `wait`. Results give the WAV's `path` on this
+machine and a `url`. A model can't hear, so `check=true` adds what a small speech recogniser
+(faster-whisper `base.en`, on the CPU) heard and a word-match score. That is a hint and never blocks
+or discards audio; accents, names and non-English text lower it.
+
+The same jobs are plain HTTP: `POST /api/speak`, `POST /api/maps/{id}/render` and
+`POST /api/maps/{id}/renders/{render}/clone` answer `202` with a job, and
+`GET /api/jobs/{job}?wait=30` returns it with `result` once done. Jobs are forgotten on restart;
+saved audio is not.
+
+`/mcp` has no login, like the rest of the server. It only accepts requests addressed to
+`localhost`; to reach it from another machine list that name in `BREEZE2_MCP_ALLOWED_HOSTS` and set
+`BREEZE2_PUBLIC_URL` so audio links point at this host. Tests: `python -m unittest discover tests`
+and `tools/mcp_smoke.py` (which writes a test map, so aim it at a throwaway server).
 
 ---
 

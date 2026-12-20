@@ -4,6 +4,7 @@
 #   docker compose up -d --build
 #   curl -s localhost:8000/health
 #   voice explorer: http://localhost:8000/explorer
+#   MCP endpoint:   http://localhost:8000/mcp
 services:
   breeze2:
     build: .
@@ -20,6 +21,8 @@ services:
       BREEZE2_DEVICE: ${BREEZE2_DEVICE:-cuda}   # "auto" to allow CPU fallback
       BREEZE2_IDLE_TIMEOUT: ${BREEZE2_IDLE_TIMEOUT:-900}
       BREEZE2_DATA_DIR: /data                   # explorer maps + baked references
+      BREEZE2_PUBLIC_URL: http://localhost:${BREEZE2_PORT:-8000}   # audio links handed to MCP clients
+      BREEZE2_MCP_ALLOWED_HOSTS: ${BREEZE2_MCP_ALLOWED_HOSTS:-}    # extra Host names allowed at /mcp, comma-separated
       BREEZE2_HOST_DATA_DIR: ${BREEZE2_DATA_DIR:-${HOME}/.local/share/breeze2}   # shown in bake instructions
     volumes:
       - /etc/localtime:/etc/localtime:ro

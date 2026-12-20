@@ -15,6 +15,7 @@ Fields: text (required), description, ref_text, ref_audio (multipart only),
 seed (-1 = random), cfg, temperature, top_k, max_new_tokens, stitch.
 
 Voice explorer UI at /explorer (see explorer.py); maps are stored under BREEZE2_DATA_DIR.
+MCP endpoint for models at /mcp (see mcp_server.py).
 
 Config via env: BREEZE2_CHECKPOINT, BREEZE2_DTYPE, BREEZE2_ATTENTION, BREEZE2_MODEL_DIR,
 BREEZE2_DEVICE (default "cuda": fail rather than crawl on CPU), BREEZE2_IDLE_TIMEOUT.
@@ -32,9 +33,16 @@ from fastapi.responses import Response
 from ._log import log
 from .audio import SAMPLE_RATE, load_audio, stitch_audio, wav_bytes
 from .explorer import router as explorer_router
+from .jobs import Jobs
 from .inference import validate_request
 from .maps import MapStore
 from .worker import ModelWorker, WorkerError, describe
+
+try:  # the MCP endpoint is optional: without the mcp package the server runs as before
+    from . import mcp_server
+    _mcp_app = mcp_server.http_app()
+except ImportError:
+    mcp_server = _mcp_app = None
 
 _STITCH_MODES = {"generated_only", "ref_then_generated", "generated_then_ref"}
 _state: dict = {}
@@ -54,15 +62,25 @@ async def lifespan(app: FastAPI):
     _state["worker"] = worker
     app.state.worker = worker
     app.state.maps = MapStore()
+    app.state.jobs = Jobs()
     log(f"[breeze2] Server up; model loads on first request"
         + (f", unloads after {worker.idle_timeout:.0f}s idle." if worker.idle_timeout > 0 else "."))
-    yield
-    worker.shutdown()
-    _state.clear()
+    try:
+        if _mcp_app is not None:
+            async with mcp_server.mcp.session_manager.run():
+                log("[breeze2] MCP endpoint at /mcp")
+                yield
+        else:
+            yield
+    finally:
+        worker.shutdown()
+        _state.clear()
 
 
 app = FastAPI(title="breeze2", lifespan=lifespan)
 app.include_router(explorer_router)
+if _mcp_app is not None:
+    app.router.routes.extend(_mcp_app.routes)  # POST /mcp (stateless MCP; see mcp_server.py)
 
 
 @app.get("/health")

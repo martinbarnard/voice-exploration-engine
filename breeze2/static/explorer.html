@@ -75,6 +75,14 @@ canvas { width: 100%; height: 100%; display: block; cursor: crosshair; touch-act
 .clone textarea { border: 1px solid var(--line); background: transparent; border-radius: 3px; padding: 5px 7px; resize: vertical; }
 .clone audio { width: 100%; height: 34px; }
 .clone a.btn { justify-self: start; text-decoration: none; color: var(--ink); }
+.jobs { max-height: 300px; overflow-y: auto; }
+.job { border-top: 1px solid var(--line); padding: 7px 0 8px; font-size: 13.5px; }
+.job .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .sub { color: var(--ink-soft); font-size: 12.5px; }
+.job .row { margin-top: 4px; }
+.job a.btn { text-decoration: none; color: var(--ink); }
+.job.running .what::before { content: "⏳ "; }
+.job.queued .what::before { content: "… "; }
 kbd { font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
 
 dialog { border: 1.5px solid var(--ink); background: var(--paper); color: var(--ink); max-width: 560px; width: calc(100% - 32px); }
@@ -113,6 +121,10 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 
     <h2>Key</h2>
     <div class="symbols" id="symbols"></div>
+
+    <h2>Queue</h2>
+    <div class="jobs" id="jobs" aria-live="polite"><p class="empty">Nothing in progress.</p></div>
+    <p class="hint" id="jobsHint"></p>
 
     <h2 id="pointTitle">Selected point</h2>
     <div id="point"><p class="empty">Click a mark on the map to hear its takes.</p></div>
@@ -356,8 +368,10 @@ function takeEl(t) {
   note.onchange = () => patch(t, { note: note.value });
   const bake = document.createElement("button"); bake.className = "btn small"; bake.textContent = "Bake";
   bake.title = "Save this take and its transcript as a Voice Clone reference";
-  const msg = document.createElement("div"); msg.className = "msg";
+  const kept = keepFor(t);
+  const msg = kept.msg || (kept.msg = Object.assign(document.createElement("div"), { className: "msg" }));
   bake.onclick = async () => {
+    msg.classList.remove("error");
     try { const r = await api(`/api/maps/${map.id}/renders/${t.id}/bake`, { method: "POST" });
       const cmd = `./voicegen.py --server ${location.origin} --ref-audio "${r.wav}" --ref-text-file "${r.txt}" --text "Your new line"`;
       msg.innerHTML = "";
@@ -370,15 +384,24 @@ function takeEl(t) {
   };
   const cloneBtn = document.createElement("button"); cloneBtn.className = "btn small"; cloneBtn.textContent = "Clone this voice";
   cloneBtn.title = "Make this voice say something new, and download it";
-  const clonePanel = clonePanelEl(t);
+  const clonePanel = kept.clone || (kept.clone = clonePanelEl(t, map));
   cloneBtn.onclick = () => { clonePanel.hidden = !clonePanel.hidden; if (!clonePanel.hidden) clonePanel.querySelector("textarea").focus(); };
   row.append(rev, note, bake, cloneBtn);
   el.append(meta, audio, tags, row, msg, clonePanel);
   return el;
 }
 
-// Clone: send this take + its transcript (the map's probe) to /generate as the reference voice.
-function clonePanelEl(t) {
+// Clone: the server says the new text in this take's voice (take + the map's probe as reference) and saves it.
+// The point panel is rebuilt whenever a render lands or a take is tagged. A take's bake message and
+// clone panel are built once and re-attached, so a running Generate keeps its text, status and result.
+const keptEls = new Map();
+function keepFor(t) {
+  const k = `${map.id}/${t.id}`;
+  if (!keptEls.has(k)) keptEls.set(k, {});
+  return keptEls.get(k);
+}
+
+function clonePanelEl(t, map) {
   const box = document.createElement("div"); box.className = "clone"; box.hidden = true;
   const label = document.createElement("label"); label.textContent = "What should this voice say?";
   const text = document.createElement("textarea"); text.rows = 3; text.maxLength = 5000;
@@ -386,29 +409,128 @@ function clonePanelEl(t) {
   const go = document.createElement("button"); go.className = "btn small primary"; go.textContent = "Generate";
   const status = document.createElement("div"); status.className = "msg";
   const out = document.createElement("div");
+  let running = 0;
+  const say = (msg, isError = false) => { status.textContent = msg; status.classList.toggle("error", isError); };
   go.onclick = async () => {
-    if (!text.value.trim()) { status.textContent = "Type what the voice should say first."; return; }
-    go.disabled = true; status.classList.remove("error"); out.innerHTML = "";
-    status.textContent = "Generating… about a second of work per second of speech.";
+    if (!text.value.trim()) { say("Type what the voice should say first."); return; }
+    running++; say("Generating… about a second of work per second of speech. It is in the queue above, and is saved when done.");
+    kickQueue();
     try {
-      const ref = await (await fetch(`/api/maps/${map.id}/audio/${t.id}.wav`)).blob();
-      const form = new FormData();
-      form.append("text", text.value); form.append("ref_text", map.probe);
-      form.append("ref_audio", ref, "reference.wav");
-      const res = await fetch("/generate", { method: "POST", body: form });
-      if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail || d; } catch {} throw new Error(d); }
-      const seed = res.headers.get("x-seed"), dur = res.headers.get("x-duration");
-      const url = URL.createObjectURL(await res.blob());
-      const player = document.createElement("audio"); player.controls = true; player.src = url;
-      const dl = document.createElement("a"); dl.className = "btn small"; dl.href = url; dl.textContent = "Download WAV";
-      dl.download = `${map.id}_seed${t.seed}_clone_seed${seed}.wav`;
-      status.textContent = `${dur}s, seed ${seed}. Generate again for another take.`;
-      out.append(player, dl); player.play().catch(() => {});
-    } catch (e) { status.textContent = `Couldn't clone: ${e.message}`; status.classList.add("error"); }
-    finally { go.disabled = false; }
+      const c = await startJob(`/api/maps/${map.id}/renders/${t.id}/clone`, { text: text.value });
+      const item = document.createElement("div");
+      const player = document.createElement("audio"); player.controls = true; player.src = `/api/saved/clone/${c.id}.wav`;
+      const dl = document.createElement("a"); dl.className = "btn small"; dl.href = player.src; dl.textContent = "Download WAV";
+      dl.download = c.filename;
+      item.append(player, dl); out.prepend(item);
+      running--; say(`${c.duration}s, seed ${c.seed}, saved.` + (running ? ` ${running} more in progress.` : " Generate again for another take."));
+      if (box.isConnected && !box.hidden) player.play().catch(() => {});  // never play from a panel that is off the page
+    } catch (e) { running--; say(`Couldn't clone: ${e.message}`, true); }
+    finally { refreshQueue(); }
   };
   box.append(label, go, status, out);
   return box;
+}
+
+// ── queue: work in progress and saved clones, from the server ───────────────
+let queue = { jobs: [], saved: [], folder: "" }, queueTimer = null, playingClone = null, queueSig = "";
+const watched = new Map();  // job id -> { resolve, reject } for jobs this page started
+const queuePlayer = new Audio();
+const clonePlaying = (id) => playingClone === id && !queuePlayer.paused && !queuePlayer.ended;
+for (const ev of ["playing", "pause", "ended", "error"]) queuePlayer.addEventListener(ev, () => renderQueue());
+async function refreshQueue() {
+  clearTimeout(queueTimer);
+  try { queue = await api("/api/queue"); } catch { queueTimer = setTimeout(refreshQueue, 5000); return; }
+  try { renderQueue(); } catch (e) { console.error(e); }
+  await settleWatched();
+  clearTimeout(queueTimer);
+  if (watched.size || queue.jobs.some((j) => j.status !== "failed")) queueTimer = setTimeout(refreshQueue, 2000);
+}
+
+// Start a GPU job and wait for its result. The server answers at once with the job; the queue poll
+// tells us when it is done, so no request is held open while the GPU works.
+async function startJob(path, body) {
+  const job = await api(path, { method: "POST", body: JSON.stringify(body) });
+  const done = new Promise((resolve, reject) => watched.set(job.id, { resolve, reject }));
+  kickQueue();
+  return done;
+}
+async function settleWatched() {
+  for (const [id, w] of [...watched]) {
+    const listed = queue.jobs.find((j) => j.id === id);
+    if (listed && listed.status !== "failed") continue;  // still queued or running
+    watched.delete(id);
+    if (listed) { w.reject(new Error(listed.error)); continue; }
+    try {
+      const job = await api(`/api/jobs/${id}`);
+      if (job.status === "done") w.resolve(job.result);
+      else if (job.status === "failed") w.reject(new Error(job.error));
+      else watched.set(id, w);  // it moved on between the two requests: look again next time
+    } catch (e) { w.reject(e); }
+  }
+}
+// a job we just started takes a moment to register
+function kickQueue() { clearTimeout(queueTimer); queueTimer = setTimeout(refreshQueue, 400); }
+
+function elapsed(since) {
+  const sec = Math.max(0, Math.round(Date.now() / 1000 - since));
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+}
+function jobRow(cls, what, sub) {
+  const el = document.createElement("div"); el.className = "job " + cls;
+  const w = document.createElement("div"); w.className = "what"; w.textContent = what; w.title = what;
+  const s2 = document.createElement("div"); s2.className = "sub"; s2.textContent = sub;
+  const row = document.createElement("div"); row.className = "row";
+  el.append(w, s2, row);
+  return [el, row];
+}
+function renderQueue() {
+  const box = $("jobs");
+  const sig = JSON.stringify([queue.jobs.map((j) => [j.id, j.status, j.ahead]), queue.saved.map((c) => [c.id, !!c.check]),
+    queue.folder, queue.saved.find((c) => clonePlaying(c.id))?.id]);
+  if (sig === queueSig) {  // nothing new: just tick the clocks
+    for (const e of box.querySelectorAll("[data-started]")) e.textContent = e.dataset.label + elapsed(Number(e.dataset.started));
+    return;
+  }
+  queueSig = sig; box.innerHTML = "";
+  for (const j of queue.jobs) {
+    const where = j.kind === "speech" ? j.description : j.kind === "clone" ? `${j.map_name} at ${fmt(j.x)}, ${fmt(j.y)}` : j.map_name;
+    const what = j.kind === "render" ? `Map point ${fmt(j.x)}, ${fmt(j.y)}` : `${j.kind === "clone" ? "Clone" : "Speech"}: “${j.text}”`;
+    if (j.status === "failed") {
+      const [el, row] = jobRow("failed", what, where);
+      const err = document.createElement("span"); err.className = "error"; err.textContent = `Failed: ${j.error}`;
+      const x = document.createElement("button"); x.className = "btn small"; x.textContent = "Dismiss";
+      x.onclick = async () => { try { await api(`/api/jobs/${j.id}`, { method: "DELETE" }); } catch {} refreshQueue(); };
+      row.append(err, x); box.append(el);
+    } else if (j.status === "queued") {
+      const [el] = jobRow("queued", what, `${where} · waiting, ${j.ahead} ahead`);
+      box.append(el);
+    } else {
+      const label = `${where} · in progress, `;
+      const [el] = jobRow("running", what, label + elapsed(j.started));
+      const clock = el.querySelector(".sub"); clock.dataset.started = j.started; clock.dataset.label = label;
+      box.append(el);
+    }
+  }
+  for (const c of queue.saved) {
+    const from = c.kind === "clone" ? `${c.map_name} at ${fmt(c.x)}, ${fmt(c.y)}` : c.description;
+    const [el, row] = jobRow("done", `“${c.text}”`, `${from} · ${c.duration}s · ${c.created.replace("T", " ").slice(0, 16)}`);
+    if (c.check && c.check.available) {
+      const heard = document.createElement("div"); heard.className = "sub";
+      heard.textContent = `Heard (${Math.round(c.check.match * 100)}% match): “${c.check.heard}”`; heard.title = c.check.note;
+      el.insertBefore(heard, row);
+    }
+    const url = `/api/saved/${c.kind}/${c.id}.wav`;
+    const play = document.createElement("button"); play.className = "btn small";
+    play.textContent = clonePlaying(c.id) ? "Stop" : "Play"; play.setAttribute("aria-label", `${play.textContent} this clip`);
+    play.onclick = () => {
+      if (clonePlaying(c.id)) { queuePlayer.pause(); return; }
+      queuePlayer.src = url; playingClone = c.id; queuePlayer.play().catch(() => {});
+    };
+    const dl = document.createElement("a"); dl.className = "btn small"; dl.href = url; dl.download = c.filename; dl.textContent = "Download";
+    row.append(play, dl); box.append(el);
+  }
+  if (!box.children.length) box.innerHTML = '<p class="empty">Nothing in progress, and nothing saved yet.</p>';
+  $("jobsHint").textContent = queue.saved.length ? `Saved in ${queue.folder} (clones/ and generated/)` : "";
 }
 
 function setActive(id) {
@@ -431,15 +553,16 @@ function toggleTag(t, tagId) {
 
 // ── rendering ───────────────────────────────────────────────────────────────
 async function requestRender(x, y) {
-  const job = { x, y }; pending.push(job); updateQueue(); requestAnimationFrame(draw);
+  const job = { x, y }; pending.push(job); updateQueue(); requestAnimationFrame(draw); kickQueue();
   try {
-    const rec = await api(`/api/maps/${map.id}/render`, { method: "POST", body: JSON.stringify({ x, y }) });
+    const m = map, rec = await startJob(`/api/maps/${m.id}/render`, { x, y });
+    if (m !== map) return;  // the map was switched while this rendered; it is saved and shows on return
     map.renders.push(rec); selected = key(rec.x, rec.y); activeId = rec.id;
     renderPanel(); const a = document.querySelector(`.take[data-id="${rec.id}"] audio`); if (a) a.play().catch(() => {});
   } catch (e) {
     $("hover").innerHTML = ""; const s = document.createElement("span"); s.className = "error";
     s.textContent = `Couldn't render ${fmt(x)}, ${fmt(y)}: ${e.message}`; $("hover").append(s);
-  } finally { pending = pending.filter((p) => p !== job); updateQueue(); draw(); }
+  } finally { pending = pending.filter((p) => p !== job); updateQueue(); draw(); refreshQueue(); }
 }
 function updateQueue() {
   $("queue").textContent = pending.length
@@ -527,6 +650,7 @@ $("newDialog").addEventListener("close", async () => {
 });
 
 window.addEventListener("resize", () => draw());
+window.addEventListener("focus", () => refreshQueue());  // pick up work started in another tab
 if (document.fonts) document.fonts.ready.then(() => draw());  // canvas text needs the web font loaded
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { hatch = null; drawSymbols(); draw(); });
 
@@ -535,6 +659,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { ha
   for (const t of TAGS) { const o = document.createElement("option"); o.value = t.id; o.textContent = `${t.icon} ${t.label}`; $("shadeBy").append(o); }
   $("shadeBy").value = shadeTag;
   drawSymbols();
+  refreshQueue();
   await loadMaps();
 })().catch((e) => { $("origin").textContent = `Couldn't reach the server: ${e.message}`; });
 </script>

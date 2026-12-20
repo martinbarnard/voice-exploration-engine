@@ -16,3 +16,7 @@ tqdm==4.70.1
 fastapi==0.141.1
 uvicorn==0.53.0
 python-multipart==0.0.32
+# MCP endpoint for models (breeze2.mcp_server): MCP 2026-07-28, stateless.
+mcp==2.4.0
+# Optional transcript check (breeze2.check), CPU only.
+faster-whisper==1.2.1
